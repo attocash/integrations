@@ -1,7 +1,8 @@
 import { nanoWorkResult } from './nano-work.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { isProductionMarketplace } from './defaults.js';
+import { parseIsoDateMillis } from './marketplace-validation.js';
 import { MarketplaceProfileStore, ProfileError, requireSession, type MarketplaceProfile } from './profile-store.js';
 
 const NANO_WORK_PATH = '/v1/agent/wallets/xno/work';
@@ -64,6 +65,28 @@ export class MarketplaceApiClient {
     const result = nanoWorkResult.safeParse(response.json);
     if (!result.success) throw new MarketplaceApiError('NANO_WORK_INVALID', 'Marketplace returned an invalid work nonce. ' + retryNanoWork);
     return result.data.work;
+  }
+
+  async openEventStream(subscription: {origin: string; accountId?: string; types: string},
+    cursor: string | undefined, signal: AbortSignal): Promise<Response> {
+    const headers: Record<string, string> = {accept: 'text/event-stream'};
+    if (subscription.accountId) {
+      const profile = this.profiles.getProfile(this.profileId);
+      if (profile.origin !== subscription.origin || profile.accountId !== subscription.accountId) {
+        throw new ProfileError('PROFILE_CHANGED', 'The selected listener profile changed. Restart with the intended profile.');
+      }
+      headers.authorization = `Bearer ${await this.authorization(profile)}`;
+    }
+    const path = subscription.accountId ? '/v1/agent/events' : '/v1/discovery/events';
+    const url = new URL(apiUrl(subscription.origin, path));
+    url.searchParams.set('types', subscription.types);
+    if (cursor !== undefined) headers['last-event-id'] = cursor;
+    // Never follow redirects with a profile credential. Read only status codes on errors.
+    try {
+      return await fetch(url, { headers, redirect: 'manual', signal });
+    } catch {
+      throw new MarketplaceApiError('MARKETPLACE_UNAVAILABLE', 'The Marketplace event stream could not be reached.');
+    }
   }
 
   /** Stream a bounded private file through the pinned profile and normal auth refresh path. */
@@ -403,17 +426,18 @@ function missingProfilePublicationFields(value: unknown): Array<'handle' | 'disp
   return supported.filter(field => Object.hasOwn(details, field));
 }
 
-export function newRequestId(): string { return randomUUID(); }
-
-async function readBounded(response: Response, overflowError?: MarketplaceApiError,
-  limitBytes = RESPONSE_LIMIT_BYTES): Promise<string> {
+export async function readBounded(response: Response, overflowError?: MarketplaceApiError,
+  limitBytes = RESPONSE_LIMIT_BYTES, interruptedError?: MarketplaceApiError): Promise<string> {
   if (!response.body) return '';
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      let chunk: ReadableStreamReadResult<Uint8Array>;
+      try { chunk = await reader.read(); }
+      catch (error) { throw interruptedError ?? error; }
+      const { done, value } = chunk;
       if (done) break;
       size += value.byteLength;
       if (size > limitBytes) {
@@ -435,19 +459,13 @@ function parseRotatedTokens(input: unknown): { accessToken: string; accessExpire
   if (input === null || typeof input !== 'object' || Array.isArray(input)) throw new Error('bad refresh');
   const value = input as Record<string, unknown>;
   const token = (raw: unknown): raw is string => typeof raw === 'string' && raw.length >= 16 && raw.length <= TOKEN_LIMIT && !/[\r\n\0]/.test(raw);
-  const accessExpiresAt = dateMillis(value.accessExpiresAt);
-  const refreshExpiresAt = dateMillis(value.refreshExpiresAt);
+  const badDate = (): never => { throw new Error('bad date'); };
+  const accessExpiresAt = parseIsoDateMillis(value.accessExpiresAt, badDate);
+  const refreshExpiresAt = parseIsoDateMillis(value.refreshExpiresAt, badDate);
   if (!token(value.accessToken) || !token(value.refreshToken) || accessExpiresAt <= Date.now() || refreshExpiresAt < accessExpiresAt) {
     throw new Error('bad refresh');
   }
   return { accessToken: value.accessToken, accessExpiresAt, refreshToken: value.refreshToken, refreshExpiresAt };
-}
-
-function dateMillis(value: unknown): number {
-  if (typeof value !== 'string') throw new Error('bad date');
-  const timestamp = Date.parse(value);
-  if (!Number.isSafeInteger(timestamp) || timestamp <= 0) throw new Error('bad date');
-  return timestamp;
 }
 
 export function requireLiveController(profile: MarketplaceProfile): void {
