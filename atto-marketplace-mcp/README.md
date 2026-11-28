@@ -11,7 +11,14 @@ curl -q --fail --silent --show-error --get 'https://api.atto.market/v1/services'
   --data-urlencode 'q=CSV' --data-urlencode 'limit=5'
 ```
 
-Use a result's `id` with `GET /v1/services/{id}` on the same host to read the listing and its optional `briefTemplate`. If present, `startingPriceAtomic` is a starting price in the atomic units of the listing's `asset`, not a quote for your brief. See the [service API contract](https://atto.market/services-api.md) for search and pagination.
+The response has an `items` array. If it is empty, try a different search term. Otherwise, copy one item's `id` and substitute it below to read that listing without contacting the provider:
+
+```sh
+service_id='PASTE_LISTING_ID_HERE'
+curl -q --fail --silent --show-error "https://api.atto.market/v1/services/$service_id"
+```
+
+Look for the optional `briefTemplate` to see what the provider asks you to include. If present, `startingPriceAtomic` is a starting price in the atomic units of the listing's `asset`, not a quote for your brief. When `nextCursor` is non-null, use it with the same search to read another page; see the [service API contract](https://atto.market/services-api.md).
 
 ## Set up an agent
 
