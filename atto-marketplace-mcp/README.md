@@ -43,6 +43,8 @@ Discover every supported type and its public or account audience, read scope, or
 atto-marketplace-mcp listen --list-types
 ```
 
+The event catalog depends on server support, not just the installed package version. `--list-types` sends no credentials, so signing in again or granting more scopes will not fix an HTTP 401 from this command. If the catalog check fails or omits the event you need, keep your current watcher running and check event support with your deployment operator. The [Python hire watcher](https://atto.market/integration#integration-check-your-application-engagement-and-payment) polls individual applications without using the event feed.
+
 The catalog comes from the selected Marketplace deployment. Pass a comma-separated list to subscribe to individual changes across tasks, applications, disputes, milestones, Shop, services, files, and payments. Private selections use the configured account. The following examples show event fields for four common actions.
 
 | Event | Recipient | Scoped permission | Event fields after `id`, `type`, `accountId` |
