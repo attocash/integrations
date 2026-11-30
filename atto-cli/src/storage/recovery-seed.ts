@@ -28,7 +28,9 @@ export async function withMarketplaceRecoverySeed<T>(
   if (!existsSync(join(profile.directory, 'state.sqlite')) || !existsSync(join(profile.directory, 'lifecycle.sqlite'))) {
     throw new AttoError('WALLET_NOT_INITIALIZED', 'The selected recovery source is unavailable. Restore the original wallet before continuing.');
   }
-  const state = openReadOnlyState(profile.directory, { holdLifecycleLease: true });
+  // Concurrent readers can briefly contend during WAL recovery. Wait only on
+  // state.sqlite; the lifecycle lease must still fail immediately during reset.
+  const state = openReadOnlyState(profile.directory, { holdLifecycleLease: true, busyTimeoutMs: 1000 });
   try {
     if (state.get('wallet.reset')) throw new AttoError('WALLET_RESET_REQUIRED', 'Finish the interrupted recovery source reset before continuing.');
     const identity = state.get<{ address?: unknown }>('identity');

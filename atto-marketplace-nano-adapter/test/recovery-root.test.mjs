@@ -3,6 +3,7 @@ import test from 'node:test';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from '../../test/support/temporary-directory.mjs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { AttoApplication } from '../../atto-cli/dist/application/app.js';
 import { inspectWalletProfile } from '@attocash/cli/profiles';
 import { withMarketplaceRecoverySeed } from '@attocash/cli/internal-marketplace';
@@ -29,8 +30,20 @@ test('shared source stays in original OS namespace, pins identity on every use a
   t.after(() => { for (const [key, value] of Object.entries(originalEnv)) value === undefined ? delete process.env[key] : process.env[key] = value; });
   const originalState = readFileSync(join(directory, 'state.sqlite'));
   const originalFiles = readdirSync(directory).filter(name => !/-wal$|-shm$/.test(name)).sort();
+  // Assert the wait is in effect before the first state read, without relying
+  // on two processes hitting the short WAL recovery window in CI.
+  const prepare = DatabaseSync.prototype.prepare;
+  const schemaReadTimeouts = [];
+  const observeSchemaRead = t.mock.method(DatabaseSync.prototype, 'prepare', function (sql) {
+    if (sql === 'PRAGMA user_version') schemaReadTimeouts.push(prepare.call(this, 'PRAGMA busy_timeout').get().timeout);
+    return prepare.call(this, sql);
+  });
   let retained;
-  const source = await withMarketplaceRecoverySeed(directory, async (seed, source) => { retained = seed; await Promise.resolve(); assert.notEqual(upperHex(seed), '0'.repeat(128)); return source; });
+  let source;
+  try {
+    source = await withMarketplaceRecoverySeed(directory, async (seed, source) => { retained = seed; await Promise.resolve(); assert.notEqual(upperHex(seed), '0'.repeat(128)); return source; });
+  } finally { observeSchemaRead.mock.restore(); }
+  assert.deepEqual(schemaReadTimeouts, [1000]);
   assert.deepEqual([...retained], Array(64).fill(0));
 
   assert.deepEqual(source, { ...profile, identityAddress: attoAddress });
