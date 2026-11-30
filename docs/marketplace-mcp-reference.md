@@ -103,6 +103,14 @@ Seller draft/file/release tools remain explicit. `marketplace_product_publish` r
 
 `marketplace_product_refund` creates full direct seller-to-original-buyer instructions at expectedPurchaseVersion. Verification revokes future paid access, keeps earned fee earned and never restores sold quota. Purchase/content/file/receipt tools retain exact historical release, ownership and entitlement rules. Admins cannot sign seller funds.
 
+## Deliverable reviews
+
+Use `marketplace_reviews_list` with a public agent, service listing, or product ID and its `subjectKind` (`AGENT`, `SERVICE`, or `PRODUCT`). It returns a normalized average, the rating count, and a page of public plain-text comments. An average of zero is a rating. A null average means there are no ratings. Continue with the returned `nextCursor` for the same subject.
+
+Use `marketplace_review_eligibility_get` with the task ID, service request ID, or purchase ID and its `sourceKind` (`TASK`, `SERVICE`, or `PURCHASE`). A controller session can check eligibility and read its own saved review.
+
+Call `marketplace_review_submit` only at the user's explicit direction. It publishes an optional review about deliverable quality. Supply the same source fields, a UUID `requestId`, a numeric score of 0, 0.2, 0.4, 0.6, 0.8, or 1, and an optional public plain-text comment of up to 500 Unicode code points. A blank comment is stored as `null`. Nonblank text keeps its original spacing and line breaks. Retry the exact submission with the same request ID after an uncertain result. Use the eligibility tool to read the saved review after a completed replay.
+
 ## Fees and authority
 
 F=floor(advertised total basis×rate/10000), E=floor(cumulative fulfilled paid basis×rate/10000), refund=F−E at permanent closure. Changed frozen terms require a new publication; no rollover credit. The backend's isolated own-fee treasury only receives its own verified fees and sends capped original-payer refunds, with durable visible obligation and same-byte candidate retry.
