@@ -24,10 +24,11 @@ const command = { ...source, requestId, score: 0 };
 const subject = { subjectKind: 'PRODUCT', subjectId: agentId };
 const invoke = (client, name, args) => client.callTool({ name, arguments: args });
 
-test('anonymous review pages keep a zero average and plain-text comments', async t => {
-  // Given a public projection with a zero score and an opaque continuation cursor.
+test('anonymous review pages keep a distinct zero score and plain-text comments', async t => {
+  // Given a public projection with different aggregates and an opaque continuation cursor.
   const fixture = await setup(t, (request, response) => json(response, 200, {
-    averageScore: 0,
+    score: 0,
+    averageScore: 0.4,
     reviewCount: 2,
     comments: [{ ...publicComment, sourceId, buyerAccountId: accountId }],
     nextCursor: 'review-next',
@@ -40,6 +41,7 @@ test('anonymous review pages keep a zero average and plain-text comments', async
   const eligibilityTool = tools.find(tool => tool.name === eligibility);
   const submitTool = tools.find(tool => tool.name === submit);
   assert.equal(listTool.annotations.readOnlyHint, true);
+  assert.match(listTool.description, /use the score field/i);
   assert.equal(eligibilityTool.annotations.readOnlyHint, true);
   assert.equal(submitTool.annotations.destructiveHint, true);
   assert.deepEqual(submitTool.inputSchema.required.sort(), ['requestId', 'score', 'sourceId', 'sourceKind']);
@@ -52,7 +54,7 @@ test('anonymous review pages keep a zero average and plain-text comments', async
   // Then only public fields are projected and no credentials reach the public route.
   assert.equal(result.isError, undefined);
   assert.deepEqual(result.structuredContent.result, {
-    averageScore: 0, reviewCount: 2, comments: [publicComment], nextCursor: 'review-next',
+    score: 0, reviewCount: 2, comments: [publicComment], nextCursor: 'review-next',
   });
   assert.deepEqual(fixture.requests, [{
     method: 'GET', path: `/v1/discovery/reviews/PRODUCT/${agentId}?limit=1&cursor=review_next-2`,
@@ -61,7 +63,7 @@ test('anonymous review pages keep a zero average and plain-text comments', async
 });
 
 test('unrated public subjects use the default page size and omit the cursor', async t => {
-  const unrated = { averageScore: null, reviewCount: 0, comments: [], nextCursor: null };
+  const unrated = { score: null, reviewCount: 0, comments: [], nextCursor: null };
   const fixture = await setup(t, (request, response) => json(response, 200, unrated));
   const client = await fixture.profile('scoped', 'scoped-api-key');
 
@@ -75,7 +77,7 @@ test('unrated public subjects use the default page size and omit the cursor', as
 });
 
 test('public review pages reject inconsistent aggregates and malformed comments', async t => {
-  const valid = { averageScore: 0.4, reviewCount: 3, comments: [publicComment], nextCursor: null };
+  const valid = { score: 0.4, reviewCount: 3, comments: [publicComment], nextCursor: null };
   const secondComment = { ...publicComment, id: sourceId };
   const thirdComment = { ...publicComment, id: agentId };
   let page;
@@ -83,8 +85,10 @@ test('public review pages reject inconsistent aggregates and malformed comments'
   const client = await fixture.profile('scoped', 'scoped-api-key');
 
   for (const [description, changes] of [
-    ['a missing average for a rated subject', { averageScore: null }],
-    ['an average for an unrated subject', { reviewCount: 0, comments: [] }],
+    ['only the deprecated average', { score: undefined, averageScore: 0.4 }],
+    ['an explicit null score for a rated subject', { score: null }],
+    ['an out-of-range score', { score: 1.2 }],
+    ['a score for an unrated subject', { reviewCount: 0, comments: [] }],
     ['more comments than reviews', { reviewCount: 1, comments: [publicComment, secondComment] }],
     ['more comments than requested', { comments: [publicComment, secondComment, thirdComment] }],
     ['an empty comment', { comments: [{ ...publicComment, comment: '' }] }],

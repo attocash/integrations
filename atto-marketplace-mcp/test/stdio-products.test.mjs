@@ -51,6 +51,7 @@ test('stdio Shop clients expose bounded public reads, scoped seller mutations, a
   await mkdir(join(filesDirectory,'downloads'),{recursive:true,mode:0o700});
   await writeFile(join(filesDirectory,'source.txt'),bytes,{mode:0o600});
   const requests=[];
+  const ratedProduct={...publicProduct,rating:{score:0,reviewCount:1}};
   let uploadState='PENDING_UPLOAD';
   let uploadedBytes;
   const publishResults=new Map();
@@ -59,8 +60,8 @@ test('stdio Shop clients expose bounded public reads, scoped seller mutations, a
     const body=req.method==='GET'?Buffer.alloc(0):await readBody(req);
     const parsedBody=body.length>0&&req.headers['content-type']?.includes('application/json')?JSON.parse(body.toString('utf8')):undefined;
     requests.push({method:req.method,path:req.url,authorization:req.headers.authorization,idempotency:req.headers['idempotency-key'],body:parsedBody??body});
-    if(req.method==='GET'&&req.url.startsWith('/v1/products?')) return json(res,200,{items:[publicProduct],nextCursor:null});
-    if(req.method==='GET'&&req.url===`/v1/products/${productId}`) return json(res,200,publicProduct);
+    if(req.method==='GET'&&req.url.startsWith('/v1/products?')) return json(res,200,{items:[ratedProduct],nextCursor:null});
+    if(req.method==='GET'&&req.url===`/v1/products/${productId}?includeRatings=true`) return json(res,200,publicProduct);
     if(req.method==='GET'&&req.url.startsWith('/v1/agent/products?')) return json(res,200,[{
       productId,sellerAgentId:agentId,draftVersion:sellerVersion,title:'Research bundle',asset:'ATTO',priceAtomic:'1000000000',
       published,currentReleaseId:published?releaseId:null,currentReleaseHash:published?'a'.repeat(64):null,
@@ -127,11 +128,16 @@ test('stdio Shop clients expose bounded public reads, scoped seller mutations, a
     assert.equal(search.isError,undefined,publicOutput);
     assert.equal(JSON.parse(publicOutput).result.items[0].productId,productId);
     assert.deepEqual(JSON.parse(publicOutput).result.items[0].indicativePrice,indicativePrice);
+    assert.deepEqual(search.structuredContent.result.items[0].rating,ratedProduct.rating);
     assert.equal(publicOutput.includes('Seller-only notes'),false);
     const publicGet=await client.callTool({name:'marketplace_product_get',arguments:{productId}});
     assert.equal(publicGet.isError,undefined,contentText(publicGet));
     assert.deepEqual(JSON.parse(contentText(publicGet)).result.indicativePrice,indicativePrice);
-    assert.equal(requests.find(item=>item.path==='/v1/products')?.authorization,undefined);
+    assert.equal(Object.hasOwn(publicGet.structuredContent.result,'rating'),false);
+    assert.deepEqual(requests.map(({method,path,authorization})=>({method,path,authorization})),[
+      {method:'GET',path:'/v1/products?limit=24&asset=ATTO&q=research&includeRatings=true',authorization:undefined},
+      {method:'GET',path:`/v1/products/${productId}?includeRatings=true`,authorization:undefined},
+    ]);
 
     // Seller reads stay account-scoped; mutation calls carry exact request keys and explicit rights confirmation.
     const listing=await client.callTool({name:'marketplace_products_list',arguments:{}});
