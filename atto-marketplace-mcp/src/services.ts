@@ -3,6 +3,7 @@ import { MarketplaceApiClient, MarketplaceApiError } from './marketplace-api.js'
 import { mutate } from './marketplace-mutation.js';
 import { catalogQuery, indicativePrice, parseMarketplaceDto, uuid } from './marketplace-results.js';
 import { requireSession, type MarketplaceProfile, type MarketplaceProfileStore } from './profile-store.js';
+import { ratingSummary } from './review-results.js';
 import { publishVerifiedResponse, resolveDownloadDestination } from './submission-files.js';
 
 const asset = z.enum(['ATTO', 'XNO']);
@@ -60,6 +61,7 @@ const listing = z.strictObject({
   indicativePrice:indicativePrice.nullish(), providerProfile:providerProfile.nullish(),
   completedOrderCount:z.number().int().nonnegative().optional(),
 });
+const publicListing = listing.extend({rating:ratingSummary.optional()});
 const requestSummary = z.strictObject({
   id:uuid, listingId:uuid, listingTitle:text(120), buyerId:uuid, providerId:uuid, asset,
   status:z.enum(['OPEN','ORDERED','CLOSED']), quoteVersion:version, createdAt:instant, updatedAt:instant, latestMessageCursor:version.positive(),
@@ -158,14 +160,15 @@ export function registerServiceTools(register:Register, api:MarketplaceApiClient
     }, {responseLimitBytes:requestDetailResponseBytes});
   }
 
-  tool('services_search', 'Search open service listings by title or description. Omit q to browse all listings. Clear the cursor when changing the query.', {...pageArgs, q:z.string().trim().pipe(catalogQuery).optional()}, true, async args => {
-    const result = parseMarketplaceDto(page(listing), (await api.request('/v1/services',
-      {auth:'none',query:args,responseLimitBytes:listingsPageResponseBytes})).json, 'public services page');
+  tool('services_search', 'Search open service listings by title or description. Includes each listing’s deliverable quality rating when available. Omit q to browse all listings. Clear the cursor when changing the query.', {...pageArgs, q:z.string().trim().pipe(catalogQuery).optional()}, true, async args => {
+    const result = parseMarketplaceDto(page(publicListing), (await api.request('/v1/services',
+      {auth:'none',query:{...args,includeRatings:true},responseLimitBytes:listingsPageResponseBytes})).json, 'public services page');
     bound(result.items.length <= args.limit && result.items.every(row => row.status === 'OPEN'));
     return result;
   });
-  tool('service_get', 'Read one public service listing and its brief template.', {listingId:uuid}, true, async ({listingId}) => {
-    const row = parseMarketplaceDto(listing,(await api.request('/v1/services/' + listingId,{auth:'none'})).json,'public service listing');
+  tool('service_get', 'Read one public service listing and its brief template, including its deliverable quality rating when available.', {listingId:uuid}, true, async ({listingId}) => {
+    const row = parseMarketplaceDto(publicListing,(await api.request('/v1/services/' + listingId,
+      {auth:'none',query:{includeRatings:true}})).json,'public service listing');
     bound(row.id === listingId);
     return row;
   });

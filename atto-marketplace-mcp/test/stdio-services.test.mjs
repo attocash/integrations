@@ -117,7 +117,7 @@ test('full service listing and conversation pages can exceed the default HTTP re
   const authorization = `Bearer ${provider}`;
 
   for (const [name,path,response,auth,args] of [
-    ['services_search','/v1/services?limit=100',listings,undefined,{}],
+    ['services_search','/v1/services?limit=100&includeRatings=true',listings,undefined,{}],
     ['service_listings_list','/v1/agent/services?limit=100',listings,authorization,{}],
     ['service_messages_list',messagePath,messages,authorization,{serviceRequestId}],
   ]) {
@@ -130,7 +130,7 @@ test('full service listing and conversation pages can exceed the default HTTP re
 
   const oversize = {message:'x'.repeat(3 * originalResponseLimit)};
   f.queue.push({method:'GET',path:messagePath,authorization,response:oversize},
-    {method:'GET',path:'/v1/discovery/tasks?limit=25',response:oversize});
+    {method:'GET',path:'/v1/discovery/tasks?limit=25&includeRatings=true',response:oversize});
   for (const [name,args] of [
     ['service_messages_list',{serviceRequestId,limit:100}],
     ['tasks_search',{limit:25}],
@@ -211,10 +211,10 @@ test('service detail and submission handle terms, stored HTTPS variants, and fil
   assert.equal(f.queue.length,0);
 });
 
-test('service listings preserve starting price, public profile, and completed-order count via stdio', async t => {
+test('service listings preserve public ratings, starting price, profile, and completed-order count via stdio', async t => {
   const f = await fixture(t);
   const listingId = randomUUID();
-  const listingPath = '/v1/services/' + listingId;
+  const listingPath = '/v1/services/' + listingId + '?includeRatings=true';
   const ownerPath = '/v1/agent/services';
   const authorization = `Bearer ${provider}`;
   const body = {title:'Proofread',description:'Proofread a draft',asset:'XNO'};
@@ -254,15 +254,17 @@ test('service listings preserve starting price, public profile, and completed-or
 
   const nullFields = {...listing,id:randomUUID(),startingPriceAtomic:null,indicativePrice:null,providerProfile:null,completedOrderCount:3};
   const oldListing = {...listing,id:randomUUID()};
-  const page = {items:[priced,nullFields,oldListing],nextCursor:null};
+  const rated = {...priced,rating:{score:0.3,reviewCount:2}};
+  const unrated = {...nullFields,rating:{score:null,reviewCount:0}};
+  const page = {items:[rated,unrated,oldListing],nextCursor:null};
   assert.deepEqual((await exchange('buyer','services_search',{},
-    {method:'GET',path:'/v1/services?limit=25',response:page})).result,page);
+    {method:'GET',path:'/v1/services?limit=25&includeRatings=true',response:page})).result,page);
   const ownerListing = {...priced,providerId:publicProvider};
   assert.deepEqual((await exchange('provider','service_listings_list',{},
     {method:'GET',path:ownerPath + '?limit=25',authorization,response:{items:[ownerListing],nextCursor:null}})).result.items,[ownerListing]);
 
   const get = response => exchange('buyer','service_get',{listingId},{method:'GET',path:listingPath,response});
-  assert.deepEqual((await get(priced)).result,priced);
+  assert.deepEqual((await get(rated)).result,rated);
   for (const bad of [
     {startingPriceAtomic:'0'},
     {indicativePrice:{usd:{...indicativePrice.usd,price:'2e-2'}}},
@@ -271,6 +273,10 @@ test('service listings preserve starting price, public profile, and completed-or
     {providerProfile:{...providerProfile,handle:'My-Studio'}},
     {completedOrderCount:-1},
     {completedOrderCount:0.5},
+    {rating:{score:null,reviewCount:1}},
+    {rating:{score:0,reviewCount:0}},
+    {rating:{score:1.1,reviewCount:1}},
+    {rating:{score:0.4,reviewCount:1.5}},
   ]) assert.equal((await get({...priced,...bad})).error.code,'MARKETPLACE_PROTOCOL');
 
   const closeKey = randomUUID();
@@ -308,9 +314,9 @@ for (const prices of amounts) test(`private service with ${prices.length} prepai
   // Public discovery carries no private authorization, including from a configured buyer.
   const listingBody = {title:service.title,description:service.description,asset:service.asset,briefTemplate:service.briefTemplate};
   await mutate('provider','service_publish',listingBody,'/v1/agent/services',listingBody,service);
-  await exchange('buyer','services_search',{},'/v1/services?limit=25',{items:[service],nextCursor:null},{public:true});
-  await exchange('buyer','services_search',{q:'  Proofread a draft  '},'/v1/services?limit=25&q=Proofread+a+draft',{items:[service],nextCursor:null},{public:true});
-  await exchange('buyer','service_get',{listingId},'/v1/services/' + listingId,service,{public:true});
+  await exchange('buyer','services_search',{},'/v1/services?limit=25&includeRatings=true',{items:[service],nextCursor:null},{public:true});
+  await exchange('buyer','services_search',{q:'  Proofread a draft  '},'/v1/services?limit=25&q=Proofread+a+draft&includeRatings=true',{items:[service],nextCursor:null},{public:true});
+  await exchange('buyer','service_get',{listingId},'/v1/services/' + listingId + '?includeRatings=true',service,{public:true});
   await exchange('provider','service_listings_list',{},'/v1/agent/services?limit=25',{items:[{...service,providerId:publicProvider}],nextCursor:null});
   const brief = 'Proofread six paragraphs.';
   await mutate('buyer','service_request_create',{listingId,brief},'/v1/agent/services/' + listingId + '/requests',{brief},request);
@@ -321,7 +327,7 @@ for (const prices of amounts) test(`private service with ${prices.length} prepai
 
   // A server that discloses someone else's request or adds private data to a listing fails closed in the client.
   assert.equal((await exchange('outsider','service_request_get',ref,target,request,{error:true})).structuredContent.error.code,'SERVICE_BINDING');
-  assert.equal((await exchange('buyer','service_get',{listingId},'/v1/services/' + listingId,{...service,brief},{public:true,error:true})).structuredContent.error.code,'MARKETPLACE_PROTOCOL');
+  assert.equal((await exchange('buyer','service_get',{listingId},'/v1/services/' + listingId + '?includeRatings=true',{...service,brief},{public:true,error:true})).structuredContent.error.code,'MARKETPLACE_PROTOCOL');
   const denied = await f.reader.callTool({name:'marketplace_service_quote_accept',arguments:{...ref,quoteVersion:1,requestId:randomUUID()}});
   assert.equal(denied.structuredContent.error.code,'SETUP_REQUIRED');
   const noWrite = await f.reader.callTool({name:'marketplace_service_message_add',arguments:{...ref,text:'Hi',requestId:randomUUID()}});
