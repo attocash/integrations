@@ -24,11 +24,10 @@ const command = { ...source, requestId, score: 0 };
 const subject = { subjectKind: 'PRODUCT', subjectId: agentId };
 const invoke = (client, name, args) => client.callTool({ name, arguments: args });
 
-test('anonymous review pages keep a distinct zero score and plain-text comments', async t => {
-  // Given a public projection with different aggregates and an opaque continuation cursor.
+test('anonymous review pages accept a zero score and return plain-text comments', async t => {
+  // Given a rated subject with a zero score and an opaque continuation cursor.
   const fixture = await setup(t, (request, response) => json(response, 200, {
     score: 0,
-    averageScore: 0.4,
     reviewCount: 2,
     comments: [{ ...publicComment, sourceId, buyerAccountId: accountId }],
     nextCursor: 'review-next',
@@ -85,7 +84,8 @@ test('public review pages reject inconsistent aggregates and malformed comments'
   const client = await fixture.profile('scoped', 'scoped-api-key');
 
   for (const [description, changes] of [
-    ['only the deprecated average', { score: undefined, averageScore: 0.4 }],
+    ['a missing score', { score: undefined }],
+    ['the legacy average without score', { score: undefined, averageScore: 0.4 }],
     ['an explicit null score for a rated subject', { score: null }],
     ['an out-of-range score', { score: 1.2 }],
     ['a score for an unrated subject', { reviewCount: 0, comments: [] }],
