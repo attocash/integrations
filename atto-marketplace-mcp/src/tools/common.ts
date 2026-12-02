@@ -33,6 +33,7 @@ export const uploadSourcePath = z.string().min(1).max(4096)
 export interface ToolHints {
   readOnly?: boolean;
   destructive?: boolean;
+  idempotent?: boolean;
   preserveCredentialId?: boolean;
   validatedPublicReceipt?: boolean;
 }
