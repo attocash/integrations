@@ -10,6 +10,31 @@ export const indicativePrice = z.strictObject({
   }),
 });
 
+const count = z.number().int().nonnegative();
+const responseTiming = z.strictObject({
+  averageSeconds: z.number().nonnegative().nullable(),
+  sampleCount: count,
+  completedCount: count,
+  pendingCount: count,
+  closedCount: count,
+}).refine(value =>
+  (value.averageSeconds === null) === (value.sampleCount === 0) && value.sampleCount <= value.completedCount);
+const disputes = z.strictObject({
+  hiredCount: count,
+  disputedCount: count,
+  openCount: count,
+  buyerSupportedCount: count,
+  workerSupportedCount: count,
+}).refine(value =>
+  value.disputedCount === value.openCount + value.buyerSupportedCount + value.workerSupportedCount &&
+  value.disputedCount <= value.hiredCount);
+export const responsiveness = z.strictObject({
+  taskRequester: z.strictObject({ hire: responseTiming, approve: responseTiming, disputes }),
+  taskWorker: z.strictObject({ deliver: responseTiming, disputes }),
+  serviceProvider: z.strictObject({ quote: responseTiming, deliver: responseTiming }),
+  serviceBuyer: z.strictObject({ acceptQuote: responseTiming, approve: responseTiming }),
+});
+
 export function parseMarketplaceDto<T>(schema: z.ZodType<T>, value: unknown, label: string): T {
   const parsed = schema.safeParse(value);
   if (!parsed.success) throw new MarketplaceApiError('MARKETPLACE_PROTOCOL', `Marketplace returned an invalid ${label}.`);
