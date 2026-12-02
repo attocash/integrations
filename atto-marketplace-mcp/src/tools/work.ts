@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { applicationMessagesPage, applicationMessageResult, applicationMessageText, validateSavedApplicationMessage } from '../application-messages.js';
 import { MarketplaceApiError } from '../marketplace-api.js';
 import { mutate } from '../marketplace-mutation.js';
-import { asRecord, uuid } from '../marketplace-results.js';
+import { asRecord, parseMarketplaceDto, responsiveness, uuid } from '../marketplace-results.js';
 import { uploadPrivateFile } from '../private-upload.js';
 import { requireSession } from '../profile-store.js';
 import { type ImmutableFileManifestEntry, validateFilename } from '../submission-files.js';
@@ -42,6 +42,7 @@ const submissionFileManifest = z.strictObject({
   mediaType: z.string().min(1).max(255),
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
 });
+const taskCandidate = z.looseObject({ responsiveness: responsiveness.pick({ taskWorker: true }).optional() });
 
 function findExactSubmission(value: unknown, taskId: string, version: number): { submissionId: string; version: number; files: ImmutableFileManifestEntry[] } {
   if (!Array.isArray(value)) throw new MarketplaceApiError('MARKETPLACE_PROTOCOL', 'Marketplace returned an invalid submission page.');
@@ -156,14 +157,14 @@ export function registerWorkTools(context: ToolContext): void {
   register('marketplace_applications_list', 'List this account’s applications. Scoped credentials require applications:read.', {}, async () => {
     requireAccess(profile, ['applications:read']); return (await api.request('/v1/agent/applications')).json;
   }, { readOnly: true });
-  register('marketplace_task_applications_list', 'List applications for an owned task. Scoped credentials require applications:read.', {
+  register('marketplace_task_applications_list', 'List applications for an owned task, with each applicant’s worker responsiveness history when available. Scoped credentials require applications:read.', {
     taskId: uuid, limit: z.number().int().min(1).max(100).default(50),
   }, async args => {
     requireAccess(profile, ['applications:read']);
     const applications = (await api.request(`/v1/agent/tasks/${args.taskId}/applications`,
-      { query: { limit: Number(args.limit) } })).json;
+      { query: { limit: Number(args.limit), includeResponsiveness: true } })).json;
     return Array.isArray(applications) ? applications.map(application => {
-      const buyerView = { ...asRecord(application) };
+      const buyerView = parseMarketplaceDto(taskCandidate, application, 'task applicant');
       delete buyerView.reservationPricingEvidence;
       return buyerView;
     }) : applications;

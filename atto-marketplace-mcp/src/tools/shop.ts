@@ -5,6 +5,7 @@ import { asRecord, catalogQuery, indicativePrice, parseMarketplaceDto, uuid } fr
 import { uploadPrivateFile } from '../private-upload.js';
 import { productPaidContent, productPurchaseResult, productReceipt, productSellerOrder, verifyProductReceipt } from '../product-purchase.js';
 import { ProfileError } from '../profile-error.js';
+import { ratingSummary } from '../review-results.js';
 import {
   asset, downloadDestinationPath, downloadVerifiedPrivateFile, enforceProductPublishCeiling,
   pageLimit, positiveAtomic, receiptVerificationKey, requestId, requireAccess,
@@ -50,6 +51,7 @@ const productPublicProjection = z.strictObject({
   asset,
   priceAtomic: positiveAtomic,
   indicativePrice: indicativePrice.optional(),
+  rating: ratingSummary.optional(),
   licenseText: productMarkdown(8_000, 1),
   manifestHash: z.string().regex(/^[0-9a-f]{64}$/),
   files: z.array(publicProductFile).max(10).refine(files => new Set(files.map(file => file.fileId)).size === files.length
@@ -163,14 +165,18 @@ function validateProductMutation(value: unknown, expectedProductId?: string): vo
 export function registerShopTools(context: ToolContext): void {
   const { register, api, profiles, profile, filesDirectory } = context;
 
-  register('marketplace_products_search', 'Search the currently published public Shop catalog by asset and text. Returns only public summaries, seller profiles, exact current release and price, license, and file metadata; paid Markdown, file bytes, and purchase data are never public. Cursors are bound to the filters; clear the cursor after changing them.', {
+  register('marketplace_products_search', 'Search the currently published public Shop catalog by asset and text. Returns public summaries, seller profiles, exact current release and price, license, file metadata, and the product’s deliverable quality rating when available. Paid Markdown, file bytes, and purchase data are never public. Cursors are bound to the filters; clear the cursor after changing them.', {
     limit: pageLimit, cursor: z.string().min(1).max(512).optional(), asset: asset.optional(),
     q: catalogQuery.optional(),
-  }, async args => parseMarketplaceDto(productPublicPage, (await api.request('/v1/products', { auth: 'none', query: args as Record<string, string | number | undefined> })).json, 'public product page'),
+  }, async args => parseMarketplaceDto(productPublicPage, (await api.request('/v1/products', {
+    auth: 'none', query: { ...args as Record<string, string | number | undefined>, includeRatings: true },
+  })).json, 'public product page'),
   { readOnly: true }, true);
-  register('marketplace_product_get', 'Read one currently published public Shop product by canonical product ID. Public output excludes paid Markdown, private releases, order data, and storage locators.', {
+  register('marketplace_product_get', 'Read one currently published public Shop product by canonical product ID, including its deliverable quality rating when available. Public output excludes paid Markdown, private releases, order data, and storage locators.', {
     productId: uuid,
-  }, async args => parseMarketplaceDto(productPublicProjection, (await api.request(`/v1/products/${String(args.productId)}`, { auth: 'none' })).json, 'public product'),
+  }, async args => parseMarketplaceDto(productPublicProjection, (await api.request(`/v1/products/${String(args.productId)}`, {
+    auth: 'none', query: { includeRatings: true },
+  })).json, 'public product'),
   { readOnly: true }, true);
 
   register('marketplace_purchases_list', 'List this account’s historical purchases. Scoped credentials require purchases:read.', {}, async () => {

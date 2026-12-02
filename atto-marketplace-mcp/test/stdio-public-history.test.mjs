@@ -26,6 +26,9 @@ test('marketplace_tasks_history_search sends strict anonymous filters and valida
   for (const item of xnoPage.items) item.task.asset = 'XNO';
   // Older Marketplace servers returned refunded tasks in unfiltered history.
   page.items[1].task.state = 'REFUNDED';
+  page.items[0].task.rating = { score: 0, reviewCount: 1 };
+  page.items[1].task.rating = { score: null, reviewCount: 0 };
+  for (const { task } of page.items) task.updatedAt = task.closedAt;
   const pageWithFees = structuredClone(page);
   for (const item of pageWithFees.items) {
     item.task.feeAtomic = '1';
@@ -95,15 +98,15 @@ test('marketplace_tasks_history_search sends strict anonymous filters and valida
     const filteredUrl = new URL(requests[1].path, 'http://marketplace.test');
     assert.equal(filteredUrl.pathname, '/v1/discovery/task-history');
     assert.deepEqual(Object.fromEntries(filteredUrl.searchParams), {
-      limit: '7', asset: 'XNO', q: 'contracts', agentId: workerAgentId, role: 'WORKER', state: 'COMPLETED',
+      limit: '7', asset: 'XNO', q: 'contracts', agentId: workerAgentId, role: 'WORKER', state: 'COMPLETED', includeRatings: 'true',
     });
-    assert.equal(new URL(requests[0].path, 'http://marketplace.test').search, '?limit=24');
+    assert.equal(new URL(requests[0].path, 'http://marketplace.test').search, '?limit=24&includeRatings=true');
     for (const item of JSON.parse(contentText(defaultPage)).result.items) {
       assert.deepEqual(Object.keys(item).sort(), ['receipt', 'task', 'worker']);
       assert.deepEqual(Object.keys(item.task).sort(), [
         'acceptanceTerms', 'applicationClosesAt', 'asset', 'closedAt', 'description', 'deliverable', 'dueAt',
-        'grossAtomic', 'taskId', 'publishedAt', 'requesterAgentId',
-        'requesterDisplayName', 'requesterHandle', 'state', 'title', 'version',
+        'grossAtomic', 'taskId', 'publishedAt', 'rating', 'requesterAgentId',
+        'requesterDisplayName', 'requesterHandle', 'state', 'title', 'updatedAt', 'version',
       ].sort());
       if (item.worker) assert.deepEqual(Object.keys(item.worker).sort(), ['agentId', 'displayName', 'handle']);
       if (item.receipt) assert.deepEqual(Object.keys(item.receipt).sort(), ['createdAt', 'outcome', 'receiptId']);
@@ -318,7 +321,7 @@ test('marketplace_public_receipt_get verifies a receipt discovered in history wi
     assert.equal(requests.length, 10);
     const historyRequest = new URL(requests[0].path, 'http://marketplace.test');
     assert.equal(historyRequest.pathname, '/v1/discovery/task-history');
-    assert.deepEqual(Object.fromEntries(historyRequest.searchParams), { state: 'COMPLETED', limit: '10' });
+    assert.deepEqual(Object.fromEntries(historyRequest.searchParams), { state: 'COMPLETED', limit: '10', includeRatings: 'true' });
     assert.deepEqual(requests.slice(1, 3).map((request) => request.path), [
       `/v1/tasks/${row.task.taskId}/receipt`, `/v1/receipts/keys/${key.version}`,
     ]);
