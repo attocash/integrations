@@ -11,6 +11,7 @@ import { registerAccountTools } from './tools/account.js';
 import { type RegisterTool, requireAccess, safeError, type ToolContext } from './tools/common.js';
 import { registerPaymentTools } from './tools/payments.js';
 import { registerPublicAndWalletTools } from './tools/public-and-wallet.js';
+import { registerReviewTools } from './tools/reviews.js';
 import { registerShopTools } from './tools/shop.js';
 import { registerWorkTools } from './tools/work.js';
 import { managedWalletEnvironment } from './wallet-home.js';
@@ -79,6 +80,7 @@ export function createMarketplaceMcpServer(input: {
 
   registerServiceTools(register, api, input.profiles, profile, scopes => requireAccess(profile, scopes), input.filesDirectory);
   registerPublicAndWalletTools(context);
+  registerReviewTools(context);
   registerPaymentTools(context);
   registerShopTools(context);
   registerAccountTools(context);
