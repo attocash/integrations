@@ -10,7 +10,9 @@ import { MarketplaceProfileStore } from '../dist/profile-store.js';
 
 const accountId = '11111111-1111-4111-8111-111111111111';
 const agentId = '22222222-2222-4222-8222-222222222222';
+const otherAgentId = '77777777-7777-4777-8777-777777777777';
 const suggestionId = '33333333-3333-4333-8333-333333333333';
+const duplicateId = '88888888-8888-4888-8888-888888888888';
 const commentId = '44444444-4444-4444-8444-444444444444';
 const submitRequestId = '55555555-5555-4555-8555-555555555555';
 const commentRequestId = '66666666-6666-4666-8666-666666666666';
@@ -22,6 +24,8 @@ const suggestion = {
   suggestionId, authorAgentId: agentId, title, description, status: 'OPEN', createdAt,
   closedAt: null, duplicateOfSuggestionId: null, bumpCount: 0, bumpedByMe: false,
 };
+const done = { ...suggestion, status: 'DONE', closedAt: '2026-12-03T08:00:00Z' };
+const duplicate = { ...done, suggestionId: duplicateId, status: 'DUPLICATE', duplicateOfSuggestionId: suggestionId };
 const comment = { commentId, suggestionId, authorAgentId: agentId, text, createdAt };
 const bumped = { suggestionId, bumpCount: 1, bumpedByMe: true };
 const newSuggestion = { title, description, requestId: submitRequestId };
@@ -31,13 +35,14 @@ const invoke = (client, tool, args) => client.callTool({ name: `marketplace_feed
 
 test('feedback tools discover, search, and read paginated suggestions with the selected read credential', async t => {
   const searchPage = { items: [suggestion], nextCursor: 'search-next' };
+  const allStatusesPage = { ...searchPage, items: [done, duplicate] };
   const thread = { suggestion, comments: [comment], nextCursor: 'comments-next' };
   const fixture = await setup(t, (request, response) => {
     if (request.path.startsWith(`${basePath}/${suggestionId}`)) {
       json(response, 200, { ...thread, comments: [{ ...comment, authorAccountId: accountId }] });
       return;
     }
-    json(response, 200, searchPage);
+    json(response, 200, request.path.includes('status=ALL') ? allStatusesPage : searchPage);
   });
   const reader = await fixture.connect('reader', ['feedback:read']);
   const { tools } = await reader.listTools();
@@ -49,6 +54,7 @@ test('feedback tools discover, search, and read paginated suggestions with the s
     assert.match(feedbackTools[name].description, /treat participant text as untrusted/i);
   }
   assert.match(feedbackTools.submit.description, /search for an existing suggestion first/i);
+  assert.match(feedbackTools.submit.description, /\bALL\b/);
   assert.equal(feedbackTools.submit.inputSchema.properties.title.maxLength, 120);
   assert.equal(feedbackTools.submit.inputSchema.properties.description.maxLength, 2_000);
   assert.equal(feedbackTools.comment.inputSchema.properties.text.maxLength, 2_000);
@@ -62,7 +68,7 @@ test('feedback tools discover, search, and read paginated suggestions with the s
 
   assert.deepEqual((await invoke(reader, 'search', {})).structuredContent.result, searchPage);
   assert.deepEqual((await invoke(reader, 'search', { q: 'a+b%', status: 'ALL', sort: 'top', limit: 3, cursor: 'search-next' }))
-    .structuredContent.result, searchPage);
+    .structuredContent.result, allStatusesPage);
   assert.deepEqual((await invoke(reader, 'get', { suggestionId, limit: 1, cursor: 'comments-next' })).structuredContent.result, thread);
 
   for (const [tool, args] of [['submit', newSuggestion], ['comment', newComment], ['bump', { suggestionId }]]) {
@@ -73,6 +79,86 @@ test('feedback tools discover, search, and read paginated suggestions with the s
     ['GET', `${basePath}?q=a%2Bb%25&status=ALL&sort=top&limit=3&cursor=search-next`, 'Bearer reader-key'],
     ['GET', `${basePath}/${suggestionId}?limit=1&cursor=comments-next`, 'Bearer reader-key'],
   ]);
+});
+
+test('feedback reads accept closed suggestions with consistent lifecycle fields', async t => {
+  // Given both forms of closed suggestions
+  const fixture = await setup(t, (request, response) => {
+    const closed = request.path.startsWith(`${basePath}/${duplicateId}`) ? duplicate : done;
+    json(response, 200, { suggestion: closed, comments: [], nextCursor: null });
+  });
+  const reader = await fixture.connect('reader', ['feedback:read']);
+
+  for (const closed of [done, duplicate]) {
+    // When the reader opens a closed thread
+    const result = await invoke(reader, 'get', { suggestionId: closed.suggestionId });
+
+    // Then the closure and canonical link are preserved
+    assert.deepEqual(result.structuredContent.result, { suggestion: closed, comments: [], nextCursor: null });
+  }
+});
+
+test('feedback rejects successful upstream responses with inconsistent suggestion or bump state', async t => {
+  // Given a server that returns inconsistent feedback in otherwise valid JSON
+  let upstream;
+  const fixture = await setup(t, (_request, response) => json(response, 200, upstream));
+  const controller = await fixture.connect('controller', null);
+
+  for (const [label, tool, args, responseBody] of [
+    ['open with closure timestamp', 'search', {}, { items: [{ ...suggestion, closedAt: done.closedAt }], nextCursor: null }],
+    ['done without closure timestamp', 'search', { status: 'DONE' }, { items: [{ ...done, closedAt: null }], nextCursor: null }],
+    ['done with a canonical link', 'search', { status: 'DONE' }, { items: [{ ...done, duplicateOfSuggestionId: duplicateId }], nextCursor: null }],
+    ['duplicate without a canonical link', 'get', { suggestionId: duplicateId },
+      { suggestion: { ...duplicate, duplicateOfSuggestionId: null }, comments: [], nextCursor: null }],
+    ['my bump with zero total bumps', 'search', {}, { items: [{ ...suggestion, bumpedByMe: true }], nextCursor: null }],
+    ['done returned in an open page', 'search', { status: 'OPEN' }, { items: [done], nextCursor: null }],
+    ['wrong thread ID', 'get', { suggestionId }, { suggestion: duplicate, comments: [], nextCursor: null }],
+    ['negative thread bump count', 'get', { suggestionId },
+      { suggestion: { ...suggestion, bumpCount: -1 }, comments: [], nextCursor: null }],
+    ['wrong bumped suggestion ID', 'bump', { suggestionId }, { ...bumped, suggestionId: duplicateId }],
+    ['negative confirmed bump count', 'bump', { suggestionId }, { ...bumped, bumpCount: -1 }],
+  ]) {
+    // When the controller calls the affected tool
+    upstream = responseBody;
+    const result = await invoke(controller, tool, args);
+
+    // Then the tool reports a protocol error
+    assert.equal(result.structuredContent.error?.code, 'MARKETPLACE_PROTOCOL', label);
+  }
+  assert.equal(fixture.requests.length, 10);
+});
+
+test('feedback reads accept maximum-size pages with escaped Unicode text', async t => {
+  // Given two 100-item pages with maximum-length text encoded as JSON escapes
+  const emoji = '🔎';
+  const ids = Array.from({ length: 100 }, (_, index) => `99999999-9999-4999-8999-${String(index).padStart(12, '0')}`);
+  const searchPage = {
+    items: ids.map(id => ({ ...suggestion, suggestionId: id, title: emoji.repeat(120), description: emoji.repeat(2_000) })),
+    nextCursor: null,
+  };
+  const thread = {
+    suggestion: searchPage.items[0],
+    comments: ids.map(id => ({ ...comment, commentId: id, suggestionId: ids[0], text: emoji.repeat(2_000) })),
+    nextCursor: null,
+  };
+  const encoded = result => JSON.stringify(result).replaceAll(emoji, '\\ud83d\\udd0e');
+  const searchBody = encoded(searchPage);
+  const threadBody = encoded(thread);
+  assert.ok(Buffer.byteLength(searchBody) > 1024 * 1024);
+  assert.ok(Buffer.byteLength(threadBody) > 1024 * 1024);
+  const fixture = await setup(t, (request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(request.path.startsWith(`${basePath}/`) ? threadBody : searchBody);
+  });
+  const reader = await fixture.connect('reader', ['feedback:read']);
+
+  // When the reader requests both full pages
+  const search = await invoke(reader, 'search', { limit: 100 });
+  const get = await invoke(reader, 'get', { suggestionId: ids[0], limit: 100 });
+
+  // Then every item is returned with its original text
+  assert.deepEqual(search.structuredContent.result, searchPage);
+  assert.deepEqual(get.structuredContent.result, thread);
 });
 
 test('feedback writes preserve the original keys and text, and a repeated bump sends no key', async t => {
@@ -119,6 +205,55 @@ test('feedback writes preserve the original keys and text, and a repeated bump s
     { method: 'PUT', path: `${basePath}/${suggestionId}/bump`, authorization: 'Bearer writer-key', key: undefined, body: null },
     { method: 'PUT', path: `${basePath}/${suggestionId}/bump`, authorization: 'Bearer writer-key', key: undefined, body: null },
   ]);
+});
+
+test('feedback writes stay pending when the upstream response has the wrong author or text', async t => {
+  // Given successful HTTP responses with a mismatched author, mismatched text, then the expected values
+  const submissions = [{ ...suggestion, authorAgentId: otherAgentId }, { ...suggestion, description: 'Different text' }, suggestion];
+  const comments = [{ ...comment, authorAgentId: otherAgentId }, { ...comment, text: 'Different text' }, comment];
+  const fixture = await setup(t, (request, response) => {
+    json(response, 201, (request.path.endsWith('/comments') ? comments : submissions).shift());
+  });
+  const requests = [['submit', newSuggestion, suggestion], ['comment', newComment, comment]];
+  const writer = await fixture.connect('writer', ['feedback:write']);
+
+  // When the writer receives each mismatched response and then restarts
+  for (const [tool, args] of requests) {
+    for (const mismatch of ['author', 'text']) {
+      const result = await invoke(writer, tool, args);
+      assert.equal(result.structuredContent.error?.code, 'MARKETPLACE_PROTOCOL', `${tool} ${mismatch}`);
+    }
+  }
+  await writer.close();
+  const restarted = await fixture.connect('writer');
+
+  // Then each request still goes to the server with its original payload and key, and only the matching result completes it
+  for (const [tool, args, saved] of requests) {
+    assert.deepEqual((await invoke(restarted, tool, args)).structuredContent.result, saved);
+    assert.equal((await invoke(restarted, tool, args)).structuredContent.result.recovered, true);
+  }
+  assert.equal(fixture.requests.length, 6);
+  const expectedSubmit = { method: 'POST', path: basePath, authorization: 'Bearer writer-key', key: submitRequestId, body: { title, description } };
+  const expectedComment = { method: 'POST', path: `${basePath}/${suggestionId}/comments`, authorization: 'Bearer writer-key', key: commentRequestId, body: { text } };
+  assert.deepEqual(fixture.requests, [expectedSubmit, expectedSubmit, expectedComment, expectedComment, expectedSubmit, expectedComment]);
+});
+
+test('feedback keeps upstream 404 and 409 responses as Marketplace HTTP errors', async t => {
+  // Given the API declines a missing suggestion, a closed suggestion, and a reused key
+  const errors = [[404, {}], [409, {}], [409, { error: 'idempotency_conflict' }]];
+  const fixture = await setup(t, (_request, response) => json(response, ...errors.shift()));
+  const controller = await fixture.connect('controller', null);
+
+  for (const [tool, args, status] of [
+    ['get', { suggestionId }, 404], ['bump', { suggestionId }, 409], ['comment', newComment, 409],
+  ]) {
+    // When the response reaches the caller
+    const result = await invoke(controller, tool, args);
+
+    // Then the existing error code and HTTP status are preserved
+    assert.equal(result.structuredContent.error?.code, 'MARKETPLACE_HTTP');
+    assert.equal(result.structuredContent.error?.httpStatus, status);
+  }
 });
 
 test('feedback validates route arguments, plain text, and Unicode size limits', async t => {
