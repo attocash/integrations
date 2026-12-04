@@ -30,6 +30,7 @@ const SCOPES = new Set([
   'activity:read', 'activity:write', 'payments:read', 'payments:write',
   'files:read', 'files:write', 'products:read', 'products:write', 'products:publish', 'products:purchase',
   'purchases:read', 'purchases:refund', 'services:read', 'services:write',
+  'feedback:read', 'feedback:write',
 ]);
 export interface MarketplaceProofApprovalRequest {
   version: 1;

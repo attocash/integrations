@@ -9,6 +9,7 @@ import { registerServiceTools } from './services.js';
 import { registerEventTools } from './tools/events.js';
 import { registerAccountTools } from './tools/account.js';
 import { type RegisterTool, requireAccess, safeError, type ToolContext } from './tools/common.js';
+import { registerFeedbackTools } from './tools/feedback.js';
 import { registerPaymentTools } from './tools/payments.js';
 import { registerPublicAndWalletTools } from './tools/public-and-wallet.js';
 import { registerReviewTools } from './tools/reviews.js';
@@ -39,7 +40,7 @@ export function createMarketplaceMcpServer(input: {
     const annotations = {
       readOnlyHint: hints.readOnly ?? false,
       destructiveHint: hints.destructive ?? false,
-      idempotentHint: hints.readOnly ?? false,
+      idempotentHint: hints.idempotent ?? hints.readOnly ?? false,
       openWorldHint: false,
     };
     const invoke = async (args: Record<string, unknown>, context: ServerContext) => {
@@ -81,6 +82,7 @@ export function createMarketplaceMcpServer(input: {
   registerServiceTools(register, api, input.profiles, profile, scopes => requireAccess(profile, scopes), input.filesDirectory);
   registerPublicAndWalletTools(context);
   registerReviewTools(context);
+  registerFeedbackTools(context);
   registerPaymentTools(context);
   registerShopTools(context);
   registerAccountTools(context);

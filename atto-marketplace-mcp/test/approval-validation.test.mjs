@@ -27,6 +27,7 @@ for (const network of ['ATTO','NANO']) {
       {name:'Reader',expiresInDays:30,scopes:['tasks:read']},
       {name:'Buyer',expiresInDays:30,scopes:['products:purchase'],purchaseXnoLimit:'5'},
       {name:'Seller',expiresInDays:30,scopes:['products:publish'],productPublishAttoLimit:'8'},
+      {name:'Feedback',expiresInDays:30,scopes:['feedback:read','feedback:write']},
     ].map(credential=>['API-key creation',{kind:'credential',operation:'CREATE',command:{operation:'CREATE',idempotencyKey:requestId,credential}},
       hash(['agent-credential-v1',accountId,identityId,'CREATE','',requestId,['marketplace-credential-v1',credential.name,String(credential.expiresInDays),credential.scopes.slice().sort().join(','),credential.publishAttoLimit??'',credential.publishXnoLimit??'',credential.purchaseAttoLimit??'',credential.purchaseXnoLimit??'',credential.productPublishAttoLimit??'',credential.productPublishXnoLimit??''].join('\n')])]),
   ];
