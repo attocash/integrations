@@ -1,4 +1,4 @@
-import { constants, closeSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, linkSync, unlinkSync, writeSync, renameSync, readdirSync } from 'node:fs';
+import { constants, closeSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, linkSync, unlinkSync, writeSync, renameSync, readdirSync, type Stats } from 'node:fs';
 import { basename, dirname, isAbsolute, join, normalize, parse, sep } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -166,24 +166,39 @@ export function recoverPublication(path: string): void {
     const target = lstatSync(path);
     if (target.nlink === 1)
         return;
-    components(dirname(path), false);
+    const directory = dirname(path);
+    components(directory, false);
     if (!target.isFile() || target.isSymbolicLink() || target.nlink !== 2)
         fail('PRIVATE_FILE');
-    const matches = readdirSync(dirname(path)).filter(name => /^\.nano-[a-f0-9]{32}\.tmp$/.test(name)).filter(name => {
-        const st = lstatSync(join(dirname(path), name));
-        if (!st.isFile() || st.isSymbolicLink() || st.dev !== target.dev || st.ino !== target.ino || st.nlink !== 2) return false;
-        return true;
+    const isOriginal = (st: Stats) => st.isFile() && st.dev === target.dev && st.ino === target.ino;
+    const matches = readdirSync(directory).filter(name => /^\.nano-[a-f0-9]{32}\.tmp$/.test(name)).filter(name => {
+        const st = lstatSync(join(directory, name), { throwIfNoEntry: false });
+        return st !== undefined && isOriginal(st) && st.nlink === 2;
     });
-    if (matches.length !== 1)
+    if (matches.length > 1)
         fail('PRIVATE_FILE');
-    const temporary = join(dirname(path), matches[0]!);
-    assertPrivatePermissionsBatch([{ path: dirname(path), kind: 'directory' }, { path, kind: 'file' }, { path: temporary, kind: 'file' }]);
-    const current = lstatSync(path), other = lstatSync(temporary);
-    if (current.ino !== target.ino || current.dev !== target.dev || current.nlink !== 2 || other.ino !== target.ino || other.dev !== target.dev || other.nlink !== 2)
+    assertPrivatePermissionsBatch([{ path: directory, kind: 'directory' }, { path, kind: 'file' }]);
+    if (matches.length === 1) {
+        const temporary = join(directory, matches[0]!);
+        assertPrivatePermissionsBatch([{ path: temporary, kind: 'file', optional: true }]);
+        const current = lstatSync(path), other = lstatSync(temporary, { throwIfNoEntry: false });
+        if (other !== undefined) {
+            if (!isOriginal(current) || current.nlink !== 2 || !isOriginal(other) || other.nlink !== 2)
+                fail('PRIVATE_FILE');
+            try {
+                unlinkSync(temporary);
+            } catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+            }
+        }
+    }
+    // A peer may have removed the temporary link. Only accept that outcome if
+    // the original private file remains at the final path with no other links.
+    const published = lstatSync(path);
+    if (!isOriginal(published) || published.nlink !== 1)
         fail('PRIVATE_FILE');
-    unlinkSync(temporary);
     syncPublishedFile(path);
-    syncPrivateDirectory(dirname(path));
+    syncPrivateDirectory(directory);
     privateFile(path);
 }
 export function processIdentity(pid = process.pid): string | null {
