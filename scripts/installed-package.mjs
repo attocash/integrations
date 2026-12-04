@@ -1,5 +1,6 @@
 import { readFile, realpath } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { valid } from 'semver';
 
 // An exported entry may be several directories below its owning manifest.
 export async function installedPackage(name, entry) {
@@ -17,7 +18,9 @@ export async function installedPackage(name, entry) {
 
 export function localCommonsVersion() {
   const version = process.env.ATTO_COMMONS_LOCAL_VERSION;
-  if (version && !/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(version)) {
+  // npm's semver parser also accepts a v prefix and surrounding whitespace;
+  // this override is compared verbatim with the installed package manifests.
+  if (version && (!valid(version) || version.startsWith('v') || version !== version.trim())) {
     throw new Error('ATTO_COMMONS_LOCAL_VERSION must be an exact semantic version, such as 8.1.0-local.0.');
   }
   return version;

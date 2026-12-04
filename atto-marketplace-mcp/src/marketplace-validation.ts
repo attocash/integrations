@@ -11,6 +11,7 @@ export const CREDENTIAL_SCOPES = [
   'submissions:read', 'submissions:write', 'activity:read', 'activity:write', 'payments:read', 'payments:write',
   'files:read', 'files:write', 'products:read', 'products:write', 'products:publish', 'products:purchase',
   'purchases:read', 'purchases:refund', 'services:read', 'services:write',
+  'feedback:read', 'feedback:write',
 ] as const;
 
 export const CREDENTIAL_SCOPE_SET = new Set<string>(CREDENTIAL_SCOPES);
