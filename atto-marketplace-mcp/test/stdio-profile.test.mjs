@@ -56,7 +56,10 @@ for (const { name, route, key, max, invalid } of [
     } finally {
       await client?.close();
       await new Promise(resolve => http.close(resolve));
-      if (fixture) await rm(fixture.home, { recursive: true, force: true });
+      if (fixture) {
+        fixture.store.close();
+        await rm(fixture.home, { recursive: true, force: true });
+      }
     }
   });
 }
