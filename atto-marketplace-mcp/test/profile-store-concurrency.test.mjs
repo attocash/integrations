@@ -15,7 +15,7 @@ test('a refresh waits for a cross-thread SQLite writer and preserves its origina
   const home=await mkdtemp(join(tmpdir(),'atto-marketplace-mcp-profile-lock-'));
   const store=await MarketplaceProfileStore.open(home);
   store.createProfile({id:'agent',origin:'http://127.0.0.1:8080',audience:'marketplace',accountId,agentId,identityId,
-    controllerNetwork:'ATTO',controllerAddress:`atto://${'a'.repeat(61)}`,authMode:'controller-session',
+    controllerNetwork:'ATTO',controllerAddress:'atto://adxseu7ne6h3h5avlrmapalc6qw2dsygbungfscakf6re44prhufjy7syamqo',authMode:'controller-session',
     accessToken:'expired-access-token',accessExpiresAt:Date.now()-1000,
     refreshToken:'original-refresh-token',refreshExpiresAt:Date.now()+120_000});
 

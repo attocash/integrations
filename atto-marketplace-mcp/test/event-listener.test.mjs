@@ -61,7 +61,7 @@ async function fixture(t, serve, profileOverrides = {}) {
   await once(server, 'listening');
   const store = await MarketplaceProfileStore.open(home);
   store.createProfile({id:'main', origin:`http://127.0.0.1:${server.address().port}`, audience:'events',
-    accountId,agentId:applicationId,identityId:taskId,controllerNetwork:'ATTO',controllerAddress:`atto://${'a'.repeat(61)}`,
+    accountId,agentId:applicationId,identityId:taskId,controllerNetwork:'ATTO',controllerAddress:'atto://adxseu7ne6h3h5avlrmapalc6qw2dsygbungfscakf6re44prhufjy7syamqo',
     authMode:'scoped-api-key', apiKey:credential, apiScopes:['applications:read','products:read','submissions:read'], ...profileOverrides});
   store.close();
   const children = [];

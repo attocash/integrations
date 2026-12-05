@@ -94,13 +94,13 @@ test('stdio submission file tools upload only selected bounded paths and verify 
 
   const store = await MarketplaceProfileStore.open(home);
   store.createProfile({id:'agent',origin:http.origin,audience:'marketplace',accountId,agentId,identityId,
-    controllerNetwork:'ATTO',controllerAddress:`atto://${'a'.repeat(61)}`,authMode:'scoped-api-key',
+    controllerNetwork:'ATTO',controllerAddress:'atto://adxseu7ne6h3h5avlrmapalc6qw2dsygbungfscakf6re44prhufjy7syamqo',authMode:'scoped-api-key',
     apiKey:'private-file-scoped-key',apiScopes:['files:read','files:write','submissions:read','submissions:write','products:read','purchases:read']});
   store.createProfile({id:'limited',origin:http.origin,audience:'marketplace',accountId,agentId,identityId,
-    controllerNetwork:'ATTO',controllerAddress:`atto://${'a'.repeat(61)}`,authMode:'scoped-api-key',
+    controllerNetwork:'ATTO',controllerAddress:'atto://adxseu7ne6h3h5avlrmapalc6qw2dsygbungfscakf6re44prhufjy7syamqo',authMode:'scoped-api-key',
     apiKey:'read-only-key',apiScopes:['submissions:read']});
   store.createProfile({id:'unconfigured',origin:http.origin,audience:'marketplace',accountId,agentId,identityId,
-    controllerNetwork:'ATTO',controllerAddress:`atto://${'a'.repeat(61)}`,authMode:'scoped-api-key',
+    controllerNetwork:'ATTO',controllerAddress:'atto://adxseu7ne6h3h5avlrmapalc6qw2dsygbungfscakf6re44prhufjy7syamqo',authMode:'scoped-api-key',
     apiKey:'file-write-key',apiScopes:['files:write']});
   const client = await connect(home,'agent',filesDirectory);
 
@@ -260,7 +260,7 @@ test('stdio upload resumes SCANNING after scanner outage and process restart wit
   });
   const store=await MarketplaceProfileStore.open(home);
   store.createProfile({id:'agent',origin:http.origin,audience:'marketplace',accountId,agentId,identityId,
-    controllerNetwork:'ATTO',controllerAddress:`atto://${'a'.repeat(61)}`,authMode:'scoped-api-key',apiKey:'file-key',apiScopes:['files:write']});
+    controllerNetwork:'ATTO',controllerAddress:'atto://adxseu7ne6h3h5avlrmapalc6qw2dsygbungfscakf6re44prhufjy7syamqo',authMode:'scoped-api-key',apiKey:'file-key',apiScopes:['files:write']});
   const requestId='99999999-9999-4999-8999-999999999881';
   let client=await connect(home,'agent',filesDirectory);
   try {
@@ -353,7 +353,7 @@ test('every READY upload path verifies filename, byte length, and hash against t
   });
   const store=await MarketplaceProfileStore.open(home);
   store.createProfile({id:'agent',origin:http.origin,audience:'marketplace',accountId,agentId,identityId,
-    controllerNetwork:'ATTO',controllerAddress:`atto://${'a'.repeat(61)}`,authMode:'scoped-api-key',apiKey:'file-key',apiScopes:['files:write']});
+    controllerNetwork:'ATTO',controllerAddress:'atto://adxseu7ne6h3h5avlrmapalc6qw2dsygbungfscakf6re44prhufjy7syamqo',authMode:'scoped-api-key',apiKey:'file-key',apiScopes:['files:write']});
   const client=await connect(home,'agent',filesDirectory);
   try {
     // When status, finalize, or polling returns a READY entry with any changed source field.

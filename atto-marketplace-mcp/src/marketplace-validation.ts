@@ -1,3 +1,4 @@
+import { AttoAddress } from '@attocash/commons-core';
 import { canonicalAddress } from '@attocash/atto-marketplace-nano-adapter/protocol';
 
 const PROFILE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/;
@@ -68,11 +69,11 @@ export function isPositiveAtomic(value: unknown): value is string {
   return typeof value === 'string' && POSITIVE_ATOMIC_PATTERN.test(value);
 }
 
-/** Nano controllers must be the checksummed nano_ form that approval validation later requires. */
+/** Controllers must be the checksummed canonical form (atto:// or nano_) that approval validation later requires. */
 export function isControllerAddress(network: 'ATTO' | 'NANO', value: string): boolean {
-  if (network === 'ATTO') return ATTO_ADDRESS_PATTERN.test(value);
+  if (network === 'ATTO' && !ATTO_ADDRESS_PATTERN.test(value)) return false;
   try {
-    return canonicalAddress(value) === value;
+    return (network === 'ATTO' ? AttoAddress.parse(value).value : canonicalAddress(value)) === value;
   } catch {
     return false;
   }
