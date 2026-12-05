@@ -635,7 +635,7 @@ test('saved non-production profiles and payment journals survive default setup a
   const f = await fixture(t), origin = 'http://localhost:8080';
   const initial = await MarketplaceProfileStore.open(f.home);
   initial.createProfile({id:'custom',origin,audience:'custom-audience',accountId,agentId,identityId,
-    controllerNetwork:'ATTO',controllerAddress:`atto://${'a'.repeat(61)}`,controllerIndex:7,
+    controllerNetwork:'ATTO',controllerAddress:'atto://adxseu7ne6h3h5avlrmapalc6qw2dsygbungfscakf6re44prhufjy7syamqo',controllerIndex:7,
     authMode:'scoped-api-key',apiKey:'retained-private-key',apiScopes:['tasks:read']});
   const mutation={profileId:'custom',requestId:'55555555-5555-4555-8555-555555555555',operation:'marketplace-fund',target:accountId,requestHash:'retained-terms'};
   initial.beginMutation(mutation,'retained-payment');
@@ -656,7 +656,7 @@ test('pending custom setup keeps its saved binding and requires consent to resum
   // Given a pending login under a custom binding and the default main profile.
   const f=await fixture(t), initial=await MarketplaceProfileStore.open(f.home);
   initial.createSetupState('main','LOGIN_READY',JSON.stringify({profileId:'main',origin:'http://localhost:8080',audience:'custom',
-    controllerNetwork:'ATTO',controllerAddress:`atto://${'a'.repeat(61)}`,controllerIndex:7,accountId,identityId}));
+    controllerNetwork:'ATTO',controllerAddress:'atto://adxseu7ne6h3h5avlrmapalc6qw2dsygbungfscakf6re44prhufjy7syamqo',controllerIndex:7,accountId,identityId}));
   const before=initial.getSetupState('main');initial.close();
   const prompts=[];
   // When bare connection defaults encounter saved setup and the person declines resumption.

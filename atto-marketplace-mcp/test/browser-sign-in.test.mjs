@@ -31,7 +31,7 @@ async function fixture(t, changes = {}) {
   t.after(async () => {store.close(); await rm(home,{recursive:true,force:true});});
   store.createProfile({id:'main',origin:'https://api.atto.market',audience:'urn:marketplace:agent-api:live',
     accountId:randomUUID(),agentId:randomUUID(),identityId:randomUUID(),controllerNetwork:'ATTO',
-    controllerAddress:'atto://' + 'a'.repeat(61),authMode:'controller-session',accessToken,accessExpiresAt:Date.now()+120_000,...changes});
+    controllerAddress:'atto://adxseu7ne6h3h5avlrmapalc6qw2dsygbungfscakf6re44prhufjy7syamqo',authMode:'controller-session',accessToken,accessExpiresAt:Date.now()+120_000,...changes});
   return store;
 }
 

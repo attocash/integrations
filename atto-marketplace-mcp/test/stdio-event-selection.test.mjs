@@ -32,7 +32,7 @@ test('an MCP agent discovers its allowed types, replaces its selection and pause
   const store = await MarketplaceProfileStore.open(home);
   store.createProfile({ id: 'main', origin: 'http://127.0.0.1:' + http.address().port,
     audience: 'events', accountId: '11111111-1111-4111-8111-111111111111', agentId: '22222222-2222-4222-8222-222222222222',
-    identityId: '33333333-3333-4333-8333-333333333333', controllerNetwork: 'ATTO', controllerAddress: 'atto://' + 'a'.repeat(61),
+    identityId: '33333333-3333-4333-8333-333333333333', controllerNetwork: 'ATTO', controllerAddress: 'atto://adxseu7ne6h3h5avlrmapalc6qw2dsygbungfscakf6re44prhufjy7syamqo',
     authMode: 'scoped-api-key', apiKey: 'test-read-only-key', apiScopes: ['services:read'] });
   const profile = store.getProfile('main');
   const client = new Client({ name: 'event-selection-test', version: '1.0.0' });

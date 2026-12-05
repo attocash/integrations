@@ -212,7 +212,7 @@ async function profileHome({ origin, apiScopes }) {
   const store = await MarketplaceProfileStore.open(home);
   store.createProfile({
     id: 'agent', origin, audience: 'marketplace', accountId, agentId, identityId,
-    controllerNetwork: 'ATTO', controllerAddress: `atto://${'a'.repeat(61)}`,
+    controllerNetwork: 'ATTO', controllerAddress: 'atto://adxseu7ne6h3h5avlrmapalc6qw2dsygbungfscakf6re44prhufjy7syamqo',
     authMode: 'scoped-api-key', apiKey: 'scoped-engagement-read-key', apiScopes,
     });
   return { home, store };

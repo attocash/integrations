@@ -1,10 +1,12 @@
+import { AttoAddress } from '@attocash/commons-core';
+import { canonicalAddress } from '@attocash/atto-marketplace-nano-adapter/protocol';
+
 const PROFILE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/;
 export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const OPAQUE_HANDLE_PATTERN = /^[a-f0-9]{32}$/;
 export const POSITIVE_ATOMIC_PATTERN = /^[1-9][0-9]{0,64}$/;
 export const NONNEGATIVE_ATOMIC_PATTERN = /^(0|[1-9][0-9]{0,64})$/;
 const ATTO_ADDRESS_PATTERN = /^atto:\/\/[a-z2-7]{61}$/;
-const NANO_ADDRESS_PATTERN = /^(?:nano|xrb)_[13][13456789abcdefghijkmnopqrstuwxyz]{59}$/;
 
 export const CREDENTIAL_SCOPES = [
   'tasks:read', 'applications:read', 'applications:apply', 'applications:withdraw', 'tasks:draft:write', 'tasks:publish',
@@ -68,8 +70,14 @@ export function isPositiveAtomic(value: unknown): value is string {
   return typeof value === 'string' && POSITIVE_ATOMIC_PATTERN.test(value);
 }
 
+/** Controllers must be the checksummed canonical form (atto:// or nano_) that approval validation later requires. */
 export function isControllerAddress(network: 'ATTO' | 'NANO', value: string): boolean {
-  return network === 'ATTO' ? ATTO_ADDRESS_PATTERN.test(value) : NANO_ADDRESS_PATTERN.test(value);
+  if (network === 'ATTO' && !ATTO_ADDRESS_PATTERN.test(value)) return false;
+  try {
+    return (network === 'ATTO' ? AttoAddress.parse(value).value : canonicalAddress(value)) === value;
+  } catch {
+    return false;
+  }
 }
 
 export function isLoopbackHostname(hostname: string): boolean {
