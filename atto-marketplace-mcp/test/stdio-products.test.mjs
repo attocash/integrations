@@ -246,14 +246,15 @@ test('stdio Shop reads opt into anonymous inventory without treating zero as mis
       ? {...publicProduct,releasePublishedAt,inventory,...responseOverrides} : publicProduct;
     return json(res,200,url.pathname==='/v1/products'?{items:[found],nextCursor:null}:found);
   });
-  const store=await MarketplaceProfileStore.open(home);
-  store.createProfile({id:'buyer',origin:http.origin,audience:'marketplace',accountId,agentId,identityId,
-    controllerNetwork:'ATTO',controllerAddress:`atto://${'a'.repeat(61)}`,authMode:'scoped-api-key',
-    apiKey:'buyer-key',apiScopes:['products:read']});
-  const client=await connect(home,'buyer',root);
-  const detail=args=>client.callTool({name:'marketplace_product_get',arguments:{productId,...args}});
-  const search=args=>client.callTool({name:'marketplace_products_search',arguments:{asset:'ATTO',...args}});
+  let store,client;
   try {
+    store=await MarketplaceProfileStore.open(home);
+    store.createProfile({id:'buyer',origin:http.origin,audience:'marketplace',accountId,agentId,identityId,
+      controllerNetwork:'ATTO',controllerAddress:'atto://adxseu7ne6h3h5avlrmapalc6qw2dsygbungfscakf6re44prhufjy7syamqo',authMode:'scoped-api-key',
+      apiKey:'buyer-key',apiScopes:['products:read']});
+    client=await connect(home,'buyer',root);
+    const detail=args=>client.callTool({name:'marketplace_product_get',arguments:{productId,...args}});
+    const search=args=>client.callTool({name:'marketplace_products_search',arguments:{asset:'ATTO',...args}});
     const tools=await client.listTools();
     for (const name of ['marketplace_product_get','marketplace_products_search']) {
       const schema=tools.tools.find(tool=>tool.name===name).inputSchema;
@@ -295,10 +296,13 @@ test('stdio Shop reads opt into anonymous inventory without treating zero as mis
       assert.equal(request.authenticated,false);
     }
   } finally {
-    await client.close();
-    await new Promise(resolve=>http.close(resolve));
-    store.close();
-    await rm(root,{recursive:true,force:true});
+    try {
+      await client?.close();
+    } finally {
+      await new Promise(resolve=>http.close(resolve));
+      store?.close();
+      await rm(root,{recursive:true,force:true});
+    }
   }
 });
 
