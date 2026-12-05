@@ -18,7 +18,7 @@ test('current ATTO and Nano profiles preserve their controller indexes and durab
   let store=await MarketplaceProfileStore.open(home);
   try {
     const common={origin:'https://marketplace.example',audience:'marketplace',accountId,agentId,identityId,authMode:'controller-session'};
-    store.createProfile({...common,id:'atto',controllerNetwork:'ATTO',controllerAddress:`atto://${'a'.repeat(61)}`,controllerIndex:7});
+    store.createProfile({...common,id:'atto',controllerNetwork:'ATTO',controllerAddress:'atto://adxseu7ne6h3h5avlrmapalc6qw2dsygbungfscakf6re44prhufjy7syamqo',controllerIndex:7});
     store.createProfile({...common,id:'nano',controllerNetwork:'NANO',
       controllerAddress:'nano_3e3j5tkog48pnny9dmfzj1r16pg8t1e76dz5tmac6iq689wyjfpiij4txtdo',controllerIndex:0xffff_ffff});
     store.beginMutation({profileId:'atto',requestId,operation:'task-draft-create',target:accountId,requestHash:'hash'});
@@ -38,7 +38,7 @@ test('a retry reserves the same durable result handle if a process stopped after
   const store=await MarketplaceProfileStore.open(home);
   try {
     store.createProfile({id:'agent',origin:'https://marketplace.example',audience:'marketplace',accountId,agentId,identityId,
-      controllerNetwork:'ATTO',controllerAddress:`atto://${'a'.repeat(61)}`,controllerIndex:0,authMode:'controller-session'});
+      controllerNetwork:'ATTO',controllerAddress:'atto://adxseu7ne6h3h5avlrmapalc6qw2dsygbungfscakf6re44prhufjy7syamqo',controllerIndex:0,authMode:'controller-session'});
     const identity={profileId:'agent',requestId,operation:'marketplace-fund',target:accountId,requestHash:'funding-hash'};
     assert.deepEqual(store.beginMutation(identity),{state:'PENDING',resultIdentity:null});
 

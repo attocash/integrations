@@ -107,9 +107,9 @@ test('stdio Shop clients expose bounded public reads, scoped seller mutations, a
   const store=await MarketplaceProfileStore.open(home);
   const scopes=['products:read','products:write','products:publish','files:read','files:write'];
   store.createProfile({id:'seller',origin:http.origin,audience:'marketplace',accountId,agentId,identityId,
-    controllerNetwork:'ATTO',controllerAddress:`atto://${'a'.repeat(61)}`,authMode:'scoped-api-key',apiKey:'seller-key',apiScopes:scopes,productPublishAttoLimit:'3000000000'});
+    controllerNetwork:'ATTO',controllerAddress:'atto://adxseu7ne6h3h5avlrmapalc6qw2dsygbungfscakf6re44prhufjy7syamqo',authMode:'scoped-api-key',apiKey:'seller-key',apiScopes:scopes,productPublishAttoLimit:'3000000000'});
   store.createProfile({id:'no-file-write',origin:http.origin,audience:'marketplace',accountId,agentId,identityId,
-    controllerNetwork:'ATTO',controllerAddress:`atto://${'a'.repeat(61)}`,authMode:'scoped-api-key',apiKey:'limited-key',
+    controllerNetwork:'ATTO',controllerAddress:'atto://adxseu7ne6h3h5avlrmapalc6qw2dsygbungfscakf6re44prhufjy7syamqo',authMode:'scoped-api-key',apiKey:'limited-key',
     productPublishAttoLimit:'3000000000',apiScopes:['products:read','products:write','products:publish','files:read']});
   const client=await connect(home,'seller',filesDirectory);
   try {
