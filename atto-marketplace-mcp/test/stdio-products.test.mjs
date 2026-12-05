@@ -231,6 +231,77 @@ test('stdio Shop clients expose bounded public reads, scoped seller mutations, a
   }
 });
 
+test('stdio Shop reads opt into anonymous inventory without treating zero as missing',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'atto-marketplace-mcp-inventory-'));
+  const home=join(root,'profile');
+  const inventory={sold:2,available:0,reserved:1,allTimeSold:3};
+  const releasePublishedAt='2026-10-01T10:00:00Z';
+  const requests=[];
+  let responseOverrides={};
+  const http=await listen((req,res)=>{
+    const url=new URL(req.url,'http://127.0.0.1');
+    requests.push({method:req.method,path:url.pathname,details:url.searchParams.get('includeDetails'),
+      ratings:url.searchParams.get('includeRatings'),authenticated:req.headers.authorization!==undefined});
+    const found=url.searchParams.get('includeDetails')==='true'
+      ? {...publicProduct,releasePublishedAt,inventory,...responseOverrides} : publicProduct;
+    return json(res,200,url.pathname==='/v1/products'?{items:[found],nextCursor:null}:found);
+  });
+  const store=await MarketplaceProfileStore.open(home);
+  store.createProfile({id:'buyer',origin:http.origin,audience:'marketplace',accountId,agentId,identityId,
+    controllerNetwork:'ATTO',controllerAddress:`atto://${'a'.repeat(61)}`,authMode:'scoped-api-key',
+    apiKey:'buyer-key',apiScopes:['products:read']});
+  const client=await connect(home,'buyer',root);
+  const detail=args=>client.callTool({name:'marketplace_product_get',arguments:{productId,...args}});
+  const search=args=>client.callTool({name:'marketplace_products_search',arguments:{asset:'ATTO',...args}});
+  try {
+    const tools=await client.listTools();
+    for (const name of ['marketplace_product_get','marketplace_products_search']) {
+      const schema=tools.tools.find(tool=>tool.name===name).inputSchema;
+      assert.equal(schema.properties.includeDetails?.type,'boolean',`${name} must advertise includeDetails`);
+      assert.equal(schema.required?.includes('includeDetails')??false,false);
+    }
+    for (const reply of [await detail({}),await search({includeDetails:false}),
+      await detail({includeDetails:true}),await search({includeDetails:true})]) {
+      assert.equal(reply.isError,undefined,contentText(reply));
+    }
+    const row=(reply)=>reply.structuredContent.result;
+    const omitted=row(await detail({}));
+    assert.equal(Object.hasOwn(omitted,'inventory'),false);
+    assert.equal(Object.hasOwn(omitted,'releasePublishedAt'),false);
+    for (const product of [row(await detail({includeDetails:true})),row(await search({includeDetails:true})).items[0]]) {
+      assert.deepEqual(product.inventory,inventory);
+      assert.equal(product.releasePublishedAt,releasePublishedAt);
+    }
+    const detailPath=`/v1/products/${productId}`;
+    assert.deepEqual(requests.map(({path,details})=>[path,details]),[
+      [detailPath,null],['/v1/products',null],[detailPath,'true'],['/v1/products','true'],
+      [detailPath,null],[detailPath,'true'],['/v1/products','true'],
+    ]);
+    for (const overrides of [
+      {inventory:{...inventory,available:-1}},
+      {inventory:{...inventory,reserved:0.5}},
+      {inventory:{...inventory,available:'0'}},
+      {inventory:{...inventory,internalNote:'not public'}},
+      {releasePublishedAt:'not-a-timestamp'},
+    ]) {
+      responseOverrides=overrides;
+      const result=await detail({includeDetails:true});
+      assert.equal(result.isError,true,JSON.stringify(overrides));
+      assert.equal(result.structuredContent.error?.code,'MARKETPLACE_PROTOCOL');
+    }
+    for (const request of requests) {
+      assert.equal(request.method,'GET');
+      assert.equal(request.ratings,'true');
+      assert.equal(request.authenticated,false);
+    }
+  } finally {
+    await client.close();
+    await new Promise(resolve=>http.close(resolve));
+    store.close();
+    await rm(root,{recursive:true,force:true});
+  }
+});
+
 async function connect(home,profile,filesDirectory) {
   const client=new Client({name:'test-marketplace-shop',version:'1.0.0'});
   const environment=Object.fromEntries(Object.entries(process.env).filter(([key,value])=>typeof value==='string'
