@@ -180,9 +180,17 @@ test('public task detail can request ordered milestone terms without credentials
   });
   t.after(() => api.close());
   const fixture = await profileHome({origin:api.origin, authMode:'scoped-api-key', apiKey:'test-key', apiScopes:['tasks:read']});
-  t.after(async () => { fixture.store.close(); await rm(fixture.home, {recursive:true,force:true}); });
-  const client = await connect(fixture.home, 'agent');
-  t.after(() => client.close());
+  let client;
+  t.after(async () => {
+    try {
+      // The stdio child holds profiles.sqlite open on Windows until it exits.
+      await client?.close();
+    } finally {
+      fixture.store.close();
+      await rm(fixture.home, {recursive:true,force:true});
+    }
+  });
+  client = await connect(fixture.home, 'agent');
   const tool = (await client.listTools()).tools.find(tool => tool.name === 'marketplace_task_get');
   assert.equal(tool.inputSchema.properties.includeDetails?.type, 'boolean');
   const read = args => client.callTool({name:tool.name, arguments:{taskId, ...args}});
