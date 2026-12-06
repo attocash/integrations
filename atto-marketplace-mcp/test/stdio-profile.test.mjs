@@ -161,6 +161,59 @@ test('named public and private reads run through the actual stdio MCP transport'
   }
 });
 
+test('public task detail can request ordered milestone terms without credentials', async t => {
+  const taskId = '44444444-4444-4444-8444-444444444444';
+  const path = `/v1/tasks/${taskId}`;
+  const base = {taskId, asset:'XNO', grossAtomic:'1000000000000000000000000000000'};
+  const milestones = [
+    {title:'Collect', amountAtomic:'9007199254740993', deliverable:'Raw observations', acceptanceTerms:'Include UTC timestamps'},
+    {title:'Summarize', amountAtomic:'999999999999990992800745259007', deliverable:'Summary', acceptanceTerms:'Link to the observations'},
+  ];
+  const requests = [];
+  let details = {milestoneCount:2, milestones};
+  const api = await listen(async (req, res) => {
+    const url = new URL(req.url, 'http://marketplace.test');
+    requests.push({method:req.method, path:url.pathname, query:Object.fromEntries(url.searchParams), auth:req.headers.authorization});
+    return url.pathname === path
+      ? json(res, 200, {...base, ...(url.searchParams.get('includeDetails') === 'true' ? details : {})})
+      : json(res, 404, {error:'not found'});
+  });
+  t.after(() => api.close());
+  const fixture = await profileHome({origin:api.origin, authMode:'scoped-api-key', apiKey:'test-key', apiScopes:['tasks:read']});
+  let client;
+  t.after(async () => {
+    try {
+      // The stdio child holds profiles.sqlite open on Windows until it exits.
+      await client?.close();
+    } finally {
+      fixture.store.close();
+      await rm(fixture.home, {recursive:true,force:true});
+    }
+  });
+  client = await connect(fixture.home, 'agent');
+  const tool = (await client.listTools()).tools.find(tool => tool.name === 'marketplace_task_get');
+  assert.equal(tool.inputSchema.properties.includeDetails?.type, 'boolean');
+  const read = args => client.callTool({name:tool.name, arguments:{taskId, ...args}});
+  for (const args of [{}, {includeDetails:false}]) {
+    assert.deepEqual((await read(args)).structuredContent, {result:base});
+  }
+  const detail = await read({includeDetails:true});
+  assert.deepEqual(detail.structuredContent, {result:{...base, ...details}});
+  assert.deepEqual(JSON.parse(contentText(detail)), detail.structuredContent);
+
+  details = {}; // Older deployments can omit the optional projection.
+  assert.deepEqual((await read({includeDetails:true})).structuredContent, {result:base});
+  for (const invalid of [null, [{...milestones[0], amountAtomic:42}], [{...milestones[0], acceptanceTerms:undefined}]]) {
+    details = {milestones:invalid};
+    const result = await read({includeDetails:true});
+    assert.equal(result.isError, true);
+    assert.equal(result.structuredContent.error.code, 'MARKETPLACE_PROTOCOL');
+  }
+  const query = {includeRatings:'true', includeResponsiveness:'true'};
+  assert.deepEqual(requests, [query, query, ...Array(5).fill({...query, includeDetails:'true'})]
+    .map(query => ({method:'GET', path, query, auth:undefined})));
+});
+
 test('named reads reject incomplete or contradictory responsiveness projections', async () => {
   // Given published task and candidate timing fixtures served through the local API.
   const taskId = '44444444-4444-4444-8444-444444444444';
