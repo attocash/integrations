@@ -63,7 +63,10 @@ export function parseRelayOffer(request: RelayRequest, retained = false): RelayO
   if (raw.x402Version !== 2 || resource.url !== `${request.origin}/v1/agent/payments/${terms.paymentId}`
     || !Array.isArray(raw.accepts) || raw.accepts.length !== 1) invalid();
   const accepted = object(raw.accepts[0]);
-  if (accepted.scheme !== 'exact' || accepted.network !== terms.network || accepted.asset !== (terms.asset === 'ATTO' ? 'atto' : 'XNO')
+  const validAsset = terms.asset === 'ATTO'
+    ? accepted.asset === 'ATTO' || (retained && accepted.asset === 'atto')
+    : accepted.asset === 'XNO';
+  if (accepted.scheme !== 'exact' || accepted.network !== terms.network || !validAsset
     || accepted.payTo !== terms.recipientAddress || accepted.amount !== terms.amountAtomic
     || accepted.maxTimeoutSeconds !== (terms.asset === 'ATTO' ? 60 : 300)) invalid();
   if (terms.asset === 'ATTO' && !isDeepStrictEqual(accepted.extra, { assetTransferMethod: 'native', paymentFlow: 'authorization' })) invalid();
