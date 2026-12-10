@@ -772,7 +772,7 @@ async function profileHome(auth) {
   const home=await mkdtemp(join(tmpdir(),'atto-marketplace-mcp-stdio-'));
   const store=await MarketplaceProfileStore.open(home);
   store.createProfile({id:'agent',origin:auth.origin,audience:'marketplace',accountId,agentId,identityId,
-    controllerNetwork:'ATTO',controllerAddress:`atto://${'a'.repeat(61)}`,
+    controllerNetwork:'ATTO',controllerAddress:'atto://adxseu7ne6h3h5avlrmapalc6qw2dsygbungfscakf6re44prhufjy7syamqo',
     authMode:auth.authMode,apiKey:auth.apiKey??null,apiScopes:auth.apiScopes??[],
     applyAttoLimit:auth.applyAttoLimit??null,applyXnoLimit:auth.applyXnoLimit??null,
     ...(auth.accessToken?{accessToken:auth.accessToken,accessExpiresAt:auth.accessExpiresAt,refreshToken:auth.refreshToken,refreshExpiresAt:auth.refreshExpiresAt}:{})});

@@ -67,7 +67,7 @@ test('service publish recovers a pending write with its original mutation hash',
     await rm(home,{recursive:true,force:true});
   });
   const profile = {id:'provider',origin:'http://127.0.0.1:8080',audience:'marketplace',accountId:provider,agentId:publicProvider,
-    identityId:randomUUID(),controllerNetwork:'ATTO',controllerAddress:'atto://' + 'a'.repeat(61),
+    identityId:randomUUID(),controllerNetwork:'ATTO',controllerAddress:'atto://adxseu7ne6h3h5avlrmapalc6qw2dsygbungfscakf6re44prhufjy7syamqo',
     authMode:'controller-session',accessToken:'session',accessExpiresAt:Date.now()+300_000,
     refreshToken:randomUUID(),refreshExpiresAt:Date.now()+600_000};
   store.createProfile(profile);
@@ -526,7 +526,7 @@ async function fixture(t) {
     const actor = name === 'reader' ? {authMode:'scoped-api-key',apiKey:'reader-key',apiScopes:['services:read']} :
       {authMode:'controller-session',accessToken:accountId,accessExpiresAt:Date.now()+300_000,refreshToken:randomUUID(),refreshExpiresAt:Date.now()+600_000};
     store.createProfile({id:name,origin,audience:'marketplace',accountId,agentId:name === 'provider' ? publicProvider : randomUUID(),
-      identityId:randomUUID(),controllerNetwork:'ATTO',controllerAddress:'atto://' + 'a'.repeat(61),...actor});
+      identityId:randomUUID(),controllerNetwork:'ATTO',controllerAddress:'atto://adxseu7ne6h3h5avlrmapalc6qw2dsygbungfscakf6re44prhufjy7syamqo',...actor});
     const client = new Client({name:'service-contract-test',version:'1'});
     const env = Object.fromEntries(Object.entries(process.env).filter(([key,value])=>typeof value==='string' && !key.startsWith('NODE_TEST_')));
     await client.connect(new StdioClientTransport({command:process.execPath,args:[join(packageDir,'dist/main.js'),'--profile',name,

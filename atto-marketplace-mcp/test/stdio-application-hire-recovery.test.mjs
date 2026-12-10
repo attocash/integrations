@@ -119,7 +119,7 @@ async function profileHome(origin) {
   const home = await mkdtemp(join(tmpdir(), 'atto-marketplace-mcp-hire-recovery-'));
   const store = await MarketplaceProfileStore.open(home);
   store.createProfile({id: 'agent', origin, audience: 'marketplace', accountId, agentId, identityId,
-    controllerNetwork: 'ATTO', controllerAddress: 'atto://' + 'a'.repeat(61),
+    controllerNetwork: 'ATTO', controllerAddress: 'atto://adxseu7ne6h3h5avlrmapalc6qw2dsygbungfscakf6re44prhufjy7syamqo',
     authMode: 'controller-session', accessToken: 'valid-controller-access-token',
     accessExpiresAt: Date.now() + 60_000, refreshToken: 'valid-controller-refresh-token',
     refreshExpiresAt: Date.now() + 120_000});
