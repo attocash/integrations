@@ -3,7 +3,7 @@ import { MarketplaceApiError } from './marketplace-api.js';
 
 export const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 const catalogQueryLimit = 120;
-const catalogQueryDescription = `Use at most ${catalogQueryLimit} Unicode code points and no control characters.`;
+export const catalogQueryDescription = `Use at most ${catalogQueryLimit} Unicode code points and no control characters.`;
 export const catalogQuery = z.string()
   .refine(value => value.length <= 2 * catalogQueryLimit && Array.from(value).length <= catalogQueryLimit
     && !/\p{Cc}/u.test(value), catalogQueryDescription)
