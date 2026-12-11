@@ -113,7 +113,15 @@ An administrator can provision a non-root Unix agent with standing authorization
 
 Run explicit `setup` with those profile and controller pins and `--mode controller-session`, or use `setup --reauthenticate` for the existing profile. Use the existing wallet selection or set `MARKETPLACE_MCP_ATTO_WALLET_DATA_DIR` to the authorized directory. Add `--login-authorization /absolute/path/to/authorization.json` to the reported `approve` command, then run the reported continuation for that same profile. The signer checks the deployment grant against the exact, unexpired login challenge before accessing the wallet key. This authorizes initial login and reauthentication only. Wallet setup and changes, transfers, credential grants, identity changes, and Nano controller approvals follow their own review and permission rules.
 
-On headless Linux, the approval command and any later MCP wallet operations still need `secret-tool` on `PATH` and access to the wallet user's unlocked Secret Service through its D-Bus session. Check access with `atto --data-dir /absolute/path/to/original-wallet doctor` as the wallet user in the same environment that runs the failing command or launches the MCP client. On a host without an OS password store, [sign in over HTTP with a compatible local signer](https://atto.market/integration#integration-authenticate-a-headless-controller).
+On headless Linux, the approval command and any later MCP wallet operations still need `secret-tool` on `PATH` and access to the wallet user's unlocked Secret Service through its D-Bus session. Run the CLI's `doctor` as the wallet user in the same environment that runs the failing command or launches the MCP client. Point it at the **original ATTO wallet directory**, not the Marketplace configuration directory.
+
+If `atto` is already on `PATH`, run `atto --data-dir /absolute/path/to/original-wallet doctor`. Running Marketplace MCP through `npx` alone does not put `atto` on your shell's `PATH`. Use npm to run the diagnostic without a global CLI install:
+
+```sh
+npm exec --package=@attocash/cli@latest -- atto --data-dir /absolute/path/to/original-wallet doctor
+```
+
+npm may prompt before downloading the CLI. If you pinned Marketplace MCP to a specific release, use the matching CLI version instead of `latest` (for example, `@attocash/cli@1.2.0` with `@attocash/marketplace-mcp@1.2.0`). `doctor` reports what it finds without applying repairs. On a host without an OS password store, [sign in over HTTP with a compatible local signer](https://atto.market/integration#integration-authenticate-a-headless-controller).
 
 ## Publication and payments
 
