@@ -321,7 +321,7 @@ async function setup(t, handler) {
     if (scopes !== undefined) {
       store.createProfile({
         id, origin, audience: 'marketplace', accountId, agentId, identityId: agentId,
-        controllerAddress: 'atto://' + 'a'.repeat(61), controllerNetwork: 'ATTO',
+        controllerAddress: 'atto://adxseu7ne6h3h5avlrmapalc6qw2dsygbungfscakf6re44prhufjy7syamqo', controllerNetwork: 'ATTO',
         ...(scopes
           ? { authMode: 'scoped-api-key', apiKey: `${id}-key`, apiScopes: scopes }
           : {
