@@ -4,7 +4,7 @@ export const paymentId='11111111-1111-4111-8111-111111111111';
 export const accountId='22222222-2222-4222-8222-222222222222';
 export function offer(terms,origin='https://marketplace.example') {
   return Buffer.from(JSON.stringify({x402Version:2,resource:{url:`${origin}/v1/agent/payments/${terms.paymentId}`,description:'Marketplace payment',mimeType:'application/json'},
-    accepts:[{scheme:'exact',network:terms.network,asset:terms.asset==='ATTO'?'atto':'XNO',amount:terms.amountAtomic,payTo:terms.recipientAddress,
+    accepts:[{scheme:'exact',network:terms.network,asset:terms.asset==='ATTO'?'ATTO':'XNO',amount:terms.amountAtomic,payTo:terms.recipientAddress,
       maxTimeoutSeconds:terms.asset==='ATTO'?60:300,...(terms.asset==='ATTO'?{extra:{assetTransferMethod:'native',paymentFlow:'authorization'}}:{})}],
     extensions:{'payment-identifier':{info:{required:true},schema:{$schema:'https://json-schema.org/draft/2020-12/schema',type:'object',
       properties:{required:{type:'boolean'},id:{type:'string',minLength:16,maxLength:128,pattern:'^[a-zA-Z0-9_-]+$'}},required:['required']}}}})).toString('base64');
@@ -12,6 +12,7 @@ export function offer(terms,origin='https://marketplace.example') {
 
 export function legacyOffer(terms,origin='https://marketplace.example',now=Date.now()) {
   const raw=JSON.parse(Buffer.from(offer(terms,origin),'base64'));
+  raw.accepts[0].asset=terms.asset==='ATTO'?'atto':'XNO';
   raw.extensions['payment-identifier'].schema={type:'object',required:['required','id'],properties:{required:{const:true},id:{type:'string',minLength:16,maxLength:128}}};
   raw.extensions['marketplace-binding']={info:{required:true,version:1,...terms,offerExpiresAt:new Date(now+300000).toISOString()},
     schema:{type:'object',required:['info','proof'],properties:{info:{type:'object'},proof:{type:'object',required:['challengeId','message','signature']}}}};

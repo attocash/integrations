@@ -15,7 +15,7 @@ test('Commons 8 signed SEND uses exact decimal strings on x402 wire and preserve
   const intentId = '00000000-0000-4000-8000-000000000079';
   const requirementJson = JSON.stringify({ x402Version: 2,
     resource: { url: `${apiUrl}/${intentId}` },
-    accepts: [{ scheme: 'exact', network: 'atto:local', amount: '10', asset: 'atto',
+    accepts: [{ scheme: 'exact', network: 'atto:local', amount: '10', asset: 'ATTO',
       payTo: transaction.block.receiverAddress.value, maxTimeoutSeconds: 300,
       extra: { assetTransferMethod: 'native', paymentFlow: 'authorization' } }],
     extensions: { 'payment-identifier': { schema: { type: 'object', properties: { id: { type: 'string' } } }, info: { required: true } } },
@@ -51,7 +51,7 @@ test('x402 challenges reject unsupported mechanism fields and resources outside 
   const apiUrl = 'https://marketplace.example.test/v1/agent/payments';
   const intentId = '00000000-0000-4000-8000-000000000079';
   const base = { x402Version: 2, resource: { url: `${apiUrl}/${intentId}` },
-    accepts: [{ scheme: 'exact', network: 'atto:local', amount: '10', asset: 'atto',
+    accepts: [{ scheme: 'exact', network: 'atto:local', amount: '10', asset: 'ATTO',
       payTo: transaction.block.receiverAddress.value, maxTimeoutSeconds: 300,
       extra: { assetTransferMethod: 'native', paymentFlow: 'authorization' } }],
     extensions: { 'payment-identifier': { schema: { type: 'object' }, info: { required: true } } },
@@ -66,6 +66,7 @@ test('x402 challenges reject unsupported mechanism fields and resources outside 
     { ...base, accepts: [{ ...base.accepts[0], scheme: 'upto' }] },
     { ...base, accepts: [{ ...base.accepts[0], network: 'atto:live' }] },
     { ...base, accepts: [{ ...base.accepts[0], amount: '11' }] },
+    { ...base, accepts: [{ ...base.accepts[0], asset: 'atto' }] },
     { ...base, accepts: [{ ...base.accepts[0], asset: 'xno' }] },
     ...[null, [], { assetTransferMethod: null }, { paymentFlow: null }, { assetTransferMethod: '' }, { paymentFlow: 'upfront' }, { assetTransferMethod: 'native-state' }].map(extra => ({ ...base, accepts: [{ ...base.accepts[0], extra }] })),
     { ...base, extensions: { 'payment-identifier': { schema: { type: 'object' }, info: { required: false } } } },
@@ -80,7 +81,7 @@ async function challenge() {
   const transaction = AttoTransaction.fromJson((await readFile(new URL('./fixtures/commons8-send-bigint.json', import.meta.url), 'utf8')).trim());
   const apiUrl = 'https://marketplace.example.test/v1/agent/payments', intentId = '00000000-0000-4000-8000-000000000079';
   const value = { x402Version: 2, resource: { url: `${apiUrl}/${intentId}`, description: 'An exact top-up' },
-    accepts: [{ scheme: 'exact', network: 'atto:local', amount: '10', asset: 'atto', payTo: transaction.block.receiverAddress.value,
+    accepts: [{ scheme: 'exact', network: 'atto:local', amount: '10', asset: 'ATTO', payTo: transaction.block.receiverAddress.value,
       maxTimeoutSeconds: 300, extra: { assetTransferMethod: 'native', paymentFlow: 'authorization', merchant: 'unchanged' } }],
     extensions: { 'payment-identifier': { schema: { type: 'object' }, info: { required: true, merchantOrder: 'order-123' } },
       'merchant-data': { schema: { type: 'object' }, info: { nested: { order: 123 } } } } };
