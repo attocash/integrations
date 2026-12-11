@@ -139,6 +139,27 @@ test('stdio Shop clients expose bounded public reads, scoped seller mutations, a
       {method:'GET',path:`/v1/products/${productId}?includeRatings=true`,authorization:undefined},
     ]);
 
+    // The advertised bound counts Unicode code points, not UTF-16 code units.
+    for (const name of ['marketplace_products_search','marketplace_tasks_history_search']) {
+      const {inputSchema}=tools.tools.find(tool=>tool.name===name);
+      for (const branch of inputSchema.anyOf??[inputSchema]) {
+        assert.equal(branch.properties.q.maxLength,120,name);
+        assert.match(branch.properties.q.description,/120 Unicode code points.*no control characters/i);
+      }
+    }
+    for (const unit of ['x','🚀']) {
+      const q=unit.repeat(120);
+      const atLimit=await client.callTool({name:'marketplace_products_search',arguments:{q}});
+      assert.equal(atLimit.isError,undefined,contentText(atLimit));
+      assert.equal(new URL(requests.at(-1).path,http.origin).searchParams.get('q'),q);
+    }
+    const beforeInvalidSearches=requests.length;
+    for (const q of ['x'.repeat(121),'🚀'.repeat(121),'ab\tcd']) {
+      const invalid=await client.callTool({name:'marketplace_products_search',arguments:{q}});
+      assert.equal(invalid.isError,true);
+    }
+    assert.equal(requests.length,beforeInvalidSearches);
+
     // Seller reads stay account-scoped; mutation calls carry exact request keys and explicit rights confirmation.
     const listing=await client.callTool({name:'marketplace_products_list',arguments:{}});
     assert.equal(listing.isError,undefined,contentText(listing));

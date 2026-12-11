@@ -146,6 +146,34 @@ test('full service listing and conversation pages can exceed the default HTTP re
   assert.equal(f.queue.length,0);
 });
 
+test('public Services search advertises its post-trim limit and validates before HTTP', async t => {
+  const f = await fixture(t);
+  const name = 'marketplace_services_search';
+  const listed = (await f.buyer.listTools()).tools.find(tool => tool.name === name);
+  const q = listed.inputSchema.properties.q;
+  const padded = '  ' + '🚀'.repeat(120) + '  ';
+  const response = {items:[],nextCursor:null};
+
+  for (const [arguments_, query] of [[{},{}], [{q:padded},{q:padded.trim()}]]) {
+    const params = new URLSearchParams({limit:'25',...query,includeRatings:'true'});
+    f.queue.push({method:'GET',path:'/v1/services?' + params,response});
+    const result = await f.buyer.callTool({name,arguments:arguments_});
+    assert.equal(result.isError,undefined,JSON.stringify(result));
+    assert.deepEqual(result.structuredContent.result,response);
+  }
+  for (const invalid of ['🚀'.repeat(121), 'bad\u0085query']) {
+    const result = await f.buyer.callTool({name,arguments:{q:invalid}});
+    assert.equal(result.isError,true);
+    assert.match(JSON.stringify(result.content),/120 Unicode code points/);
+  }
+  assert.equal(f.fault,null);
+  assert.equal(f.queue.length,0);
+  assert.ok(!listed.inputSchema.required?.includes('q'));
+  assert.equal(q.maxLength,undefined,'the limit does not apply to the untrimmed input');
+  assert.match(q.description ?? '',/after trimming outer whitespace/i);
+  assert.match(q.description,/120 Unicode code points and no control characters/);
+});
+
 test('service detail and submission handle terms, stored HTTPS variants, and file manifests above the default HTTP limit', async t => {
   const f = await fixture(t);
   const serviceRequestId = randomUUID(), listingId = randomUUID();
