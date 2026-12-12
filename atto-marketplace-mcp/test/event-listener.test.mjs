@@ -452,6 +452,34 @@ test('saved mode starts paused without hire permission and reloads the catalog w
   } finally { store.close(); }
 });
 
+test('stream Retry-After extends one reconnect without changing the cursor or local backoff', {timeout:30_000}, async t => {
+  const {start, requests, home} = await fixture(t, (_req, res, seen) => {
+    switch (seen.length) {
+      case 1: stream(res); res.end(frame(hire('9'))); return;
+      case 2: res.writeHead(429, {'Retry-After':'65'}).end(); return;
+      case 3: res.writeHead(503, {'Retry-After':'Tue, 01 Jan 2030 00:01:30 GMT'}).end(); return;
+      case 4: res.writeHead(429, {'Retry-After':'1'}).end(); return;
+      case 5: res.writeHead(503, {'Retry-After':'-2099'}).end(); return;
+      case 6: res.writeHead(502, {'Retry-After':'80'}).end(); return;
+      case 7: res.writeHead(503, {'Retry-After':'2147484'}).end(); return;
+      default: res.writeHead(403, {'Retry-After':'60'}).end();
+    }
+  });
+  // Observe the child process's requested waits without sleeping through the backoffs.
+  const preload = `import timers from 'node:timers/promises';
+    import {syncBuiltinESMExports} from 'node:module';
+    Date.now = () => Date.parse('2030-01-01T00:00:00Z');
+    timers.setTimeout = async ms => process.stderr.write('wait=' + ms + '\\n');
+    syncBuiltinESMExports();`;
+  const listener = start(['--types','work'], {NODE_OPTIONS:`--import=data:text/javascript,${encodeURIComponent(preload)}`});
+  assert.equal((await listener.done)[0], 1);
+  assert.match(listener.stderr, /HTTP 403/);
+  assert.deepEqual(Array.from(listener.stderr.matchAll(/wait=(\d+)/g), match => Number(match[1])),
+    [1_000,65_000,90_000,8_000,16_000,30_000,2_147_483_647,353]);
+  assert.deepEqual(requests.map(r => r.cursor), [undefined,'9','9','9','9','9','9','9']);
+  assert.equal((await readFile(join(home,'attempts'),'utf8')).trim().split('\n').length, 1);
+});
+
 test('planned stream rotations resume from the saved cursor without reporting failure', {timeout:30_000}, async t => {
   // Given an open SSE connection and an abbreviated rotation interval for the child process.
   const {home, start, requests} = await fixture(t, (_req, res, observed) => {
