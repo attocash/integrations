@@ -154,3 +154,10 @@ test('Given equivalent provider denials, when returning wallet errors, then shar
     assert.equal(publicWalletErrorCode({code}),code);
   }
 });
+
+test('Given a Nano node behind the frozen payment baseline, when returning the wallet error, then its retry code survives',async()=>{
+  const {NanoWalletError}=await import('@attocash/atto-marketplace-nano-adapter');
+  // The adapter raises this from payment.prepare while its confirmed frontier lags the requirement baseline.
+  const failure=new NanoWalletError('NATIVE_BASELINE_UNAVAILABLE','The confirmed Nano frontier differs from the frozen payment baseline.');
+  assert.equal(publicWalletErrorCode(failure),'NATIVE_BASELINE_UNAVAILABLE');
+});
