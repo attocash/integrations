@@ -42,6 +42,18 @@ Pin origin/audience/network and retain exact account/controller pins and saved w
 
 On Nano mainnet, the built-in wallet uses its signed-in production Marketplace profile to generate proof of work when the chain RPC is the default `https://rpc.nano.to`. Only the public work root and difficulty go to Marketplace. The wallet checks the returned nonce locally. Chain reads and publication continue through the configured Nano RPC. An explicit `--work-url` always takes precedence. Custom chain RPCs and standalone wallets use their configured RPC for work when no separate work URL is set.
 
+## Delegate paid work
+
+The optional [Marketplace delegation skill](https://github.com/attocash/integrations/blob/main/.agents/skills/marketplace-delegation/SKILL.md) guides a buyer through comparing providers, requesting quotes, posting tasks and checking deliveries. After connecting Marketplace MCP, run this from your project to install the skill for a compatible agent.
+
+```sh
+npx skills add attocash/integrations --skill marketplace-delegation
+```
+
+Installing the skill grants no spending or messaging authority. Try a read-only request first.
+
+> Compare Atto Marketplace providers who could test our public demo on iOS. Draft a brief locally. Do not contact anyone, publish a task or spend funds.
+
 ## Wake an idle agent for Marketplace events
 
 A revision request can arrive while the application still says `ACCEPTED`. Use `--types work` for incoming messages and updates across both sides of tasks and services. Run the listener as the profile owner under a process supervisor so it stays online when the agent or its stdio MCP client stops. Replace the example path with your executable that reads one JSON event from standard input and durably queues it.
