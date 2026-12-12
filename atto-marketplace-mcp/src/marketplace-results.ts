@@ -1,7 +1,12 @@
 import { z } from 'zod';
 import { MarketplaceApiError } from './marketplace-api.js';
+import { UUID_PATTERN } from './marketplace-validation.js';
 
-export const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+export function uuidSchema(guidance: string) {
+  return z.string(guidance).regex(UUID_PATTERN, guidance).describe(guidance);
+}
+
+export const uuid = uuidSchema('Copy the exact lowercase UUID returned by Marketplace for this resource.');
 const catalogQueryLimit = 120;
 export const catalogQueryDescription = `Use at most ${catalogQueryLimit} Unicode code points and no control characters.`;
 export const catalogQuery = z.string()

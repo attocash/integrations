@@ -146,6 +146,32 @@ test('full service listing and conversation pages can exceed the default HTTP re
   assert.equal(f.queue.length,0);
 });
 
+test('UUID errors distinguish new commands, existing resources and recovery without echoing input', async t => {
+  const f = await fixture(t);
+  const name = 'marketplace_service_message_add';
+  const {tools} = await f.buyer.listTools();
+  const fields = tools.find(tool => tool.name === name).inputSchema.properties;
+  assert.match(fields.requestId.description, /crypto\.randomUUID\(\)/);
+  assert.match(fields.serviceRequestId.description, /returned by Marketplace/);
+  assert.equal(fields.requestId.pattern, fields.serviceRequestId.pattern);
+  const message = {serviceRequestId:randomUUID(), requestId:randomUUID(), text:'private message'};
+  for (const requestId of ['private-key', 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA', null, undefined]) {
+    const result = await f.buyer.callTool({name, arguments:{...message, requestId}});
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, /requestId: .*lowercase UUID.*crypto\.randomUUID\(\).*retries/i);
+    assert.doesNotMatch(JSON.stringify(result), /private-key|AAAAAAAA|private message|\[0-9a-f\]/);
+  }
+  const invalid = await f.buyer.callTool({name, arguments:{...message, serviceRequestId:'private-id'}});
+  assert.equal(invalid.isError, true);
+  assert.match(invalid.content[0].text, /serviceRequestId: .*lowercase UUID.*returned by Marketplace/);
+  assert.doesNotMatch(JSON.stringify(invalid), /private-id|private message|randomUUID/);
+  const recovery = await f.buyer.callTool({name:'marketplace_identity_link_complete', arguments:{requestId:'private-id'}});
+  assert.equal(recovery.isError, true);
+  assert.match(recovery.content[0].text, /requestId: .*original lowercase UUID/);
+  assert.doesNotMatch(JSON.stringify(recovery), /private-id|randomUUID/);
+  assert.equal(f.fault, null);
+});
+
 test('public Services search advertises its post-trim limit and validates before HTTP', async t => {
   const f = await fixture(t);
   const name = 'marketplace_services_search';

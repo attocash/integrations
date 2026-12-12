@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { payRequirement, paymentRequirement, reauthorizeRelay, relayDeadline } from '../direct-payments.js';
 import { mutate } from '../marketplace-mutation.js';
 import { uuid } from '../marketplace-results.js';
-import { requestId, requireAccess, type ToolContext } from './common.js';
+import { originalRequestId, requestId, requireAccess, type ToolContext } from './common.js';
 
 export function registerPaymentTools(context: ToolContext): void {
   const { register, api, profiles, profile, walletEnv, nanoWork } = context;
@@ -20,7 +20,7 @@ export function registerPaymentTools(context: ToolContext): void {
     return payRequirement({ api, profile, env: walletEnv, paymentId: String(args.paymentId), nanoWork });
   }, {}, true);
   register('marketplace_payment_relay_reauthorize', 'With explicit payer approval for this deadline, allow Marketplace to relay the same previously signed Nano x402 publication fee. Use the original requestId and transactionHash from marketplace_payment_get when relay.authorizationRequired is true. validUntil must be an exact UTC deadline within five minutes. Retry with identical arguments after uncertainty. Read payment status for independent verification.', {
-    paymentId: uuid, requestId, transactionHash: z.string().regex(/^[a-fA-F0-9]{64}$/), validUntil: relayDeadline,
+    paymentId: uuid, requestId: originalRequestId, transactionHash: z.string().regex(/^[a-fA-F0-9]{64}$/), validUntil: relayDeadline,
   }, async args => {
     requireAccess(profile, ['payments:read', 'payments:write']);
     return reauthorizeRelay({

@@ -7,7 +7,7 @@ import { ratingSummary, savedReview } from '../review-results.js';
 import { callWallet } from '../wallet-process.js';
 import { verifyWorkReceipt } from '../work-receipt.js';
 import {
-  asset, fundingNetwork, nonnegativeAtomic, pageLimit, positiveAtomic,
+  asset, fundingNetwork, nonnegativeAtomic, originalRequestId, pageLimit, positiveAtomic,
   receiptVerificationKey, requestId, type ToolContext, workReceipt,
 } from './common.js';
 
@@ -92,7 +92,7 @@ export function registerPublicAndWalletTools(context: ToolContext): void {
     requestId, asset,
   }, args => startIdentityLink(linkContext, String(args.requestId), args.asset as 'ATTO' | 'XNO'), {}, true);
   register('marketplace_identity_link_complete', 'Complete an authenticated wallet link using both saved terminal approvals. Returns outstanding approvals or the confirmed linked identity. Retry the same requestId after an uncertain response.', {
-    requestId,
+    requestId: originalRequestId,
   }, args => resumeIdentityLink(linkContext, String(args.requestId)), {}, true);
 
   register('marketplace_browser_signin', 'Open the system browser at a Marketplace path using the browser sign-in grant approved in the local terminal. On manual_sign_in, give the user the ordinary Marketplace link. A paired result means the browser can finish sign-in.', {
@@ -148,14 +148,14 @@ export function registerPublicAndWalletTools(context: ToolContext): void {
     asset, network: fundingNetwork,
   }, args => callWallet(walletEnv, { asset: args.asset as 'ATTO' | 'XNO', operation: 'balance.get', input: { network: args.network } }), { readOnly: true }, true);
   register('wallet_transfer', 'Send native funds from the selected account using its separately approved external-transfer grant and shared spending limits. Returns PENDING, SETTLED or REJECTED with the original requestId and nullable native SEND hash. Reuse the exact requestId and terms after uncertainty. This does not withdraw Marketplace balances.', {
-    asset, network: fundingNetwork, destination: z.string().min(1).max(160), amountAtomic: positiveAtomic, requestId: uuid,
+    asset, network: fundingNetwork, destination: z.string().min(1).max(160), amountAtomic: positiveAtomic, requestId,
   }, args => callWallet(walletEnv, {
     asset: args.asset as 'ATTO' | 'XNO', operation: 'transfer.send', input: args.asset === 'ATTO'
       ? { network: args.network, destination: args.destination, amount: args.amountAtomic, unit: 'RAW', requestId: args.requestId }
       : { network: args.network, destination: args.destination, amountAtomic: args.amountAtomic, requestId: args.requestId },
   }, nanoWork), {}, true);
   register('wallet_transfer_status', 'Recover an existing native external transfer by its original requestId; never creates a replacement payment.', {
-    asset, requestId: uuid,
+    asset, requestId: originalRequestId,
   }, args => callWallet(walletEnv, { asset: args.asset as 'ATTO' | 'XNO', operation: 'transfer.status', input: { requestId: args.requestId } }), { readOnly: true }, true);
   register('wallet_receivables', 'List pending incoming native payments for the account selected during wallet setup. Returns items and incomplete; this bounded scan has no continuation cursor. Use a returned hash with wallet_receive. Incoming observations are checked independently again before signing a RECEIVE.', {
     asset, network: fundingNetwork, limit: z.number().int().min(1).max(100).default(50),

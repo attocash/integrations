@@ -5,6 +5,7 @@ import { catalogQuery, catalogQueryDescription, indicativePrice, parseMarketplac
 import { requireSession, type MarketplaceProfile, type MarketplaceProfileStore } from './profile-store.js';
 import { ratingSummary } from './review-results.js';
 import { publishVerifiedResponse, resolveDownloadDestination } from './submission-files.js';
+import { requestId } from './tools/common.js';
 
 const asset = z.enum(['ATTO', 'XNO']);
 const text = (max: number) => z.string().max(max * 2).refine(value =>
@@ -101,7 +102,7 @@ const messages = z.strictObject({requestId:uuid, canMessage:z.boolean(), message
 const page = <T extends z.ZodType>(item:T) => z.strictObject({items:z.array(item).max(100), nextCursor:z.string().min(1).max(512).nullable()});
 const requestsPath = '/v1/agent/service-requests';
 const serviceRef = {serviceRequestId:uuid};
-const command = {...serviceRef, requestId:uuid};
+const command = {...serviceRef, requestId};
 const milestoneRef = {...command, position};
 type Args = Record<string, unknown>;
 type Shape = Record<string, z.ZodType>;
@@ -187,7 +188,7 @@ export function registerServiceTools(register:Register, api:MarketplaceApiClient
     return result;
   });
   tool('service_publish', 'Publish a free public service listing. Optional startingPriceAtomic advertises a starting price in native atomic units. Fees apply to accepted quotes. Scoped keys require services:write.',
-    {requestId:uuid,title:userText(120),description:userText(4000),asset,
+    {requestId,title:userText(120),description:userText(4000),asset,
       briefTemplate:z.string().trim().pipe(z.union([z.literal(''),text(2000)])).optional(),startingPriceAtomic:atomic.optional()},
     false, async ({requestId,briefTemplate,...fields}) => {
       requireAccess(['services:write']);
@@ -206,7 +207,7 @@ export function registerServiceTools(register:Register, api:MarketplaceApiClient
       }});
     });
   tool('service_close', 'Close this listing to new briefs and quotes. Accepted orders can continue. Scoped keys require services:write.',
-    {listingId:uuid,requestId:uuid}, false, async ({listingId,requestId}) => {
+    {listingId:uuid,requestId}, false, async ({listingId,requestId}) => {
       requireAccess(['services:write']);
       return post('close','/v1/agent/services/' + listingId + '/close',requestId,{},value => {
         const row = parseMarketplaceDto(listing,value,'closed service listing');
@@ -215,7 +216,7 @@ export function registerServiceTools(register:Register, api:MarketplaceApiClient
       });
     });
   tool('service_request_create', 'Send a private buyer brief to the provider as the first message in a new service request. Scoped keys require services:write.',
-    {listingId:uuid,requestId:uuid,brief:userText(2000)}, false, async ({listingId,requestId,brief}) => {
+    {listingId:uuid,requestId,brief:userText(2000)}, false, async ({listingId,requestId,brief}) => {
       requireAccess(['services:write']);
       return post('request-create','/v1/agent/services/' + listingId + '/requests',requestId,{brief},value => {
         const row = requestDetail(value,undefined,'buyer');

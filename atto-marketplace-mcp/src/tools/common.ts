@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { fundingNetworks } from '../asset-network.js';
 import { MarketplaceApiClient, MarketplaceApiError } from '../marketplace-api.js';
-import { uuid } from '../marketplace-results.js';
+import { uuid, uuidSchema } from '../marketplace-results.js';
 import { NONNEGATIVE_ATOMIC_PATTERN, POSITIVE_ATOMIC_PATTERN } from '../marketplace-validation.js';
 import { ProfileError } from '../profile-error.js';
 import type { MarketplaceProfile, MarketplaceProfileStore } from '../profile-store.js';
@@ -10,7 +10,8 @@ import { publishVerifiedResponse, resolveDownloadDestination, type ImmutableFile
 export const positiveAtomic = z.string().regex(POSITIVE_ATOMIC_PATTERN);
 export const nonnegativeAtomic = z.string().regex(NONNEGATIVE_ATOMIC_PATTERN);
 export const pageLimit = z.number().int().min(1).max(100).default(24);
-export const requestId = uuid;
+export const requestId = uuidSchema('For a new operation, generate a fresh lowercase UUID with crypto.randomUUID(). For retries, reuse the original requestId and unchanged arguments.');
+export const originalRequestId = uuidSchema('Reuse the original lowercase UUID from the operation you are resuming.');
 export const asset = z.enum(['ATTO', 'XNO']);
 export const fundingNetwork = z.enum(fundingNetworks);
 
