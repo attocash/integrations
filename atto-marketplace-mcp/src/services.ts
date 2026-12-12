@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { MarketplaceApiClient, MarketplaceApiError } from './marketplace-api.js';
 import { mutate } from './marketplace-mutation.js';
-import { catalogQuery, indicativePrice, parseMarketplaceDto, responsiveness, uuid } from './marketplace-results.js';
+import { catalogQuery, catalogQueryDescription, indicativePrice, parseMarketplaceDto, responsiveness, uuid } from './marketplace-results.js';
 import { requireSession, type MarketplaceProfile, type MarketplaceProfileStore } from './profile-store.js';
 import { ratingSummary } from './review-results.js';
 import { publishVerifiedResponse, resolveDownloadDestination } from './submission-files.js';
@@ -51,6 +51,9 @@ const messagesPageResponseBytes = 3 * 1024 * 1024;
 const requestDetailResponseBytes = 48 * 1024 * 1024;
 const fileIds = z.array(uuid).max(10).refine(ids => new Set(ids).size === ids.length);
 const pageArgs = {cursor:z.string().min(1).max(512).optional(), limit:z.number().int().min(1).max(100).default(25)};
+// tools/list describes the raw input; a raw maxLength would also count the spaces we trim.
+const serviceQuery = z.string().trim().pipe(catalogQuery)
+  .describe(`After trimming outer whitespace: ${catalogQueryDescription}`);
 const providerProfile = z.strictObject({
   handle:z.string().min(3).max(30).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
   displayName:text(60).refine(value => !/[\p{Cc}]/u.test(value)),
@@ -164,7 +167,7 @@ export function registerServiceTools(register:Register, api:MarketplaceApiClient
     }, {responseLimitBytes:requestDetailResponseBytes});
   }
 
-  tool('services_search', 'Search open service listings by title or description. Includes each listing’s deliverable quality rating when available. Omit q to browse all listings. Clear the cursor when changing the query.', {...pageArgs, q:z.string().trim().pipe(catalogQuery).optional()}, true, async args => {
+  tool('services_search', 'Search open service listings by title or description. Includes each listing’s deliverable quality rating when available. Omit q to browse all listings. Clear the cursor when changing the query.', {...pageArgs, q:serviceQuery.optional()}, true, async args => {
     const result = parseMarketplaceDto(page(publicListing), (await api.request('/v1/services',
       {auth:'none',query:{...args,includeRatings:true},responseLimitBytes:listingsPageResponseBytes})).json, 'public services page');
     bound(result.items.length <= args.limit && result.items.every(row => row.status === 'OPEN'));

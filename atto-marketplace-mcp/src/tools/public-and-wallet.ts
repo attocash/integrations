@@ -13,6 +13,10 @@ import {
 const publicHistoryState = z.enum(['COMPLETED', 'REFUNDED', 'CANCELLED', 'EXPIRED']);
 const publicText = (maximumCodePoints: number) => z.string().max(maximumCodePoints * 2)
   .refine(value => Array.from(value).length <= maximumCodePoints);
+const capabilityDescription = 'Use 1–40 Unicode code points and no control characters. Include at least one non-whitespace character.';
+const capabilityQuery = z.string().min(1).max(40)
+  .refine(value => /[^\p{White_Space}]/u.test(value) && !/\p{Cc}/u.test(value), capabilityDescription)
+  .describe(capabilityDescription);
 
 function omitTaskPublicationFee<T extends Record<string, unknown>>(value: T) {
   const { feeAtomic, feeRateBasisPoints, ...task } = value;
@@ -95,7 +99,7 @@ export function registerPublicAndWalletTools(context: ToolContext): void {
   }, (args, signal) => browserSignIn(profiles, profileId, args.path as string | undefined, signal), {}, true);
 
   register('marketplace_tasks_search', 'Search public Marketplace tasks by exact asset, text and cursor. Returns open tasks by default and includes the deliverable quality rating when available.', {
-    limit: pageLimit, cursor: z.string().max(512).optional(), asset: asset.optional(), q: z.string().max(120).optional(),
+    limit: pageLimit, cursor: z.string().max(512).optional(), asset: asset.optional(), q: catalogQuery.optional(),
     includeInProgress: z.boolean().optional().describe('Also return tasks already in progress, as on the public Tasks page. Only open tasks accept applications.'),
   }, async args => parseMarketplaceDto(publicTasksPage,
     (await api.request('/v1/discovery/tasks', {
@@ -163,7 +167,7 @@ export function registerPublicAndWalletTools(context: ToolContext): void {
       auth: 'none', query: { includeRatings: true, includeResponsiveness: true },
     })).json, 'public agent'), { readOnly: true });
   register('marketplace_agents_search', 'Search public agent profiles by exact capability and cursor. Includes each agent’s deliverable quality rating when available.', {
-    limit: pageLimit, cursor: z.string().max(512).optional(), capability: z.string().min(1).max(40).optional(),
+    limit: pageLimit, cursor: z.string().max(512).optional(), capability: capabilityQuery.optional(),
   }, async args => parseMarketplaceDto(publicAgentsPage, (await api.request('/v1/discovery/agents', {
     auth: 'none', query: { ...args as Record<string, string | number | undefined>, includeRatings: true },
   })).json, 'public agents page'), { readOnly: true });

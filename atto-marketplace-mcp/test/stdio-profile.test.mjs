@@ -18,6 +18,52 @@ const agentId = '22222222-2222-4222-8222-222222222222';
 const identityId = '33333333-3333-4333-8333-333333333333';
 const serverMain = join(packageDirectory, 'dist/main.js');
 
+for (const { name, route, key, max, invalid } of [
+  { name: 'marketplace_tasks_search', route: '/v1/discovery/tasks', key: 'q', max: 120, invalid: ['ab\u0085cd'] },
+  { name: 'marketplace_agents_search', route: '/v1/discovery/agents', key: 'capability', max: 40,
+    invalid: ['', '   ', '\u2003', 'ab\u0085cd'] },
+]) {
+  test(`${name} uses the public API's Unicode code-point limit through stdio`, async () => {
+    const calls = [];
+    const http = await listen((req, res) => {
+      calls.push({ method: req.method, url: new URL(req.url, 'http://marketplace.test'), auth: req.headers.authorization });
+      return json(res, 200, { items: [], nextCursor: null });
+    });
+    let fixture, client;
+    try {
+      fixture = await profileHome({ origin: http.origin, authMode: 'scoped-api-key', apiKey: 'fixture-only', apiScopes: ['tasks:read'] });
+      client = await connect(fixture.home, 'agent');
+      const { tools } = await client.listTools();
+      const schema = tools.find(tool => tool.name === name).inputSchema;
+      assert.equal(schema.properties[key].maxLength, max);
+      assert.ok(!schema.required?.includes(key));
+
+      const valid = [undefined, 'x'.repeat(max), '🧪'.repeat(max)];
+      if (key === 'capability') valid.push('\uFEFF', ' Docs ');
+      for (const value of valid) {
+        const reply = await client.callTool({ name, arguments: value === undefined ? {} : { [key]: value } });
+        assert.deepEqual(reply.structuredContent, { result: { items: [], nextCursor: null } });
+      }
+      assert.deepEqual(calls.map(({ method, url, auth }) => [method, url.pathname, url.searchParams.get(key), auth]),
+        valid.map(value => ['GET', route, value ?? null, undefined]));
+
+      for (const value of ['x'.repeat(max + 1), '🧪'.repeat(max + 1), ...invalid]) {
+        const reply = await client.callTool({ name, arguments: { [key]: value } });
+        assert.equal(reply.isError, true, `expected local rejection for ${JSON.stringify(value)}`);
+      }
+      assert.equal(calls.length, valid.length);
+      assert.match(schema.properties[key].description, /Unicode code points.*no control characters/i);
+    } finally {
+      await client?.close();
+      await new Promise(resolve => http.close(resolve));
+      if (fixture) {
+        fixture.store.close();
+        await rm(fixture.home, { recursive: true, force: true });
+      }
+    }
+  });
+}
+
 test('named public and private reads run through the actual stdio MCP transport', async () => {
   // Given a scoped profile with one narrow read grant and a local Marketplace API.
   const taskId='44444444-4444-4444-8444-444444444444';
