@@ -8,6 +8,8 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { tmpdir } from '../../test/support/temporary-directory.mjs';
 import { MarketplaceProfileStore } from '../dist/profile-store.js';
 import { readAccountEvents } from '../dist/account-events.js';
@@ -105,6 +107,7 @@ test('idle worker receives hires, retries failed enqueue, and replays an offline
   });
   const first = start();
   await until(() => first.stderr.includes('listener connected'));
+  assert.match(first.stderr, /Hire-only listener misses messages and revisions.*--types work/);
   const other = start();
   assert.equal((await other.done)[0], 1);
   assert.match(other.stderr, /already owns/);
@@ -246,6 +249,101 @@ test('runtime catalog lists grants and all opens independent public and authoriz
   assert.equal(privateRequests[0].types,'application.created,application.hired,milestone.submitted,shop.order.paid');
   const attempts = (await readFile(join(home, 'attempts'), 'utf8')).trim().split('\n').map(JSON.parse);
   assert.deepEqual(attempts.map(a => a.event).sort((a,b)=>a.type.localeCompare(b.type)), [hire('1'), publicEvent]);
+});
+
+test('work catches up incoming messages without replaying hires or changing a paused saved selection', {timeout:30_000}, async t => {
+  const history = [
+    {id:'1', type:'application.message.created', accountId, applicationId, taskId, activityCursor:'71'},
+    hire('2'),
+    {id:'3', type:'task.note.created', accountId, taskId, activityCursor:'73'},
+    {id:'4', type:'service.message.created', accountId, requestId:secondApplication, messageCursor:'12'},
+  ];
+  const {home, start, requests, advertised} = await fixture(t, (req, res) => {
+    stream(res);
+    const {types, cursor} = requests.at(-1);
+    const page = history.filter(event => types.split(',').includes(event.type) && BigInt(event.id) > BigInt(cursor ?? '0'));
+    if (page.length) res.end(page.map(frame).join(''));
+  }, {apiScopes:['applications:read','activity:read','submissions:read','services:read','products:read']});
+  const store = await MarketplaceProfileStore.open(home);
+  try {
+    const profile = store.getProfile('main');
+    store.writeSavedEventTypes(profile, []);
+    const original = start(['--types','work']);
+    await until(() => requests.at(-1)?.cursor === '2');
+    assert.match(original.stderr, /exclude application\.message\.created/);
+    original.child.kill('SIGTERM');
+    await original.done;
+
+    // The deployment now advertises message events, including one older than the hire.
+    const added = {
+      'applications:read': ['application.rejected'],
+      'activity:read': ['application.message.created','task.note.created'],
+      'submissions:read': ['milestone.approved','milestone.paid'],
+      'services:read': ['service.request.opened','service.message.created','service.quote.created','service.quote.accepted'],
+    };
+    for (const [scope, types] of Object.entries(added)) {
+      for (const type of types) advertised.push({type, audience:'ACCOUNT', scope});
+    }
+    const expanded = start(['--types','work']);
+    await until(() => requests.at(-1)?.cursor === '4');
+    const expected = ['application.hired','application.created','milestone.submitted','service.quote.revised',...Object.values(added).flat()];
+    assert.equal(requests.at(-1).types, expected.sort().join(','));
+    assert.ok(requests.every(r => r.path === '/v1/agent/events' && r.authorization === 'Bearer ' + credential));
+    assert.doesNotMatch(expanded.stderr, /Work notifications exclude/);
+    const attempts = (await readFile(join(home,'attempts'),'utf8')).trim().split('\n').map(JSON.parse);
+    assert.deepEqual(attempts.map(a => a.event), [history[1],history[0],history[2],history[3]]);
+    assert.deepEqual(attempts.map(a => a.args), [[applicationId,taskId],[],[],[]]);
+    assert.deepEqual(store.readSavedEventTypes(profile), []);
+  } finally { store.close(); }
+});
+
+test('work reports a missing grant instead of opening a public or unrelated feed', {timeout:30_000}, async t => {
+  const {start, requests} = await fixture(t, (_req, res) => res.end(), {apiScopes:['products:read']});
+  const listener = start(['--types','work']);
+  assert.equal((await listener.done)[0], 1);
+  assert.match(listener.stderr, /No work events available/);
+  assert.deepEqual(requests, []);
+});
+
+test('periodic MCP reads resume after the last observed message and distinguish an empty window from failure', {timeout:30_000}, async t => {
+  const message = {id:'9007199254740993', type:'application.message.created', accountId, applicationId, taskId, activityCursor:'71'};
+  const {home, requests, catalogHeaders, advertised} = await fixture(t, (_req, res, seen) => {
+    if (seen.length === 5) { res.writeHead(403).end('private upstream diagnostic'); return; }
+    stream(res);
+    if (seen.length === 1 || seen.length === 3) res.write(frame(message));
+    if (seen.length === 2) res.write(':heartbeat\n\nid: 9007199254740994\n');
+    if (seen.length === 4) res.end();
+    if (seen.length === 6) res.write(frame({...message, id:'9007199254740994', applicationId:undefined}));
+  }, {apiScopes:['activity:read']});
+  advertised.push({type:message.type, audience:'ACCOUNT', scope:'activity:read'},
+    {type:'service.message.created', audience:'ACCOUNT', scope:'services:read'});
+  const client = new Client({name:'work-updates-test', version:'1.0.0'});
+  try {
+    await client.connect(new StdioClientTransport({command:process.execPath, args:[command, '--home', home], stderr:'pipe'}));
+    const updates = args => client.callTool({name:'marketplace_work_updates', arguments:args});
+    for (const invalid of [{after:'0'}, {after:'9223372036854775808'}, {limit:101}]) assert.equal((await updates(invalid)).isError, true);
+    assert.equal(catalogHeaders.length, 0);
+    const first = (await updates({limit:1})).structuredContent.result;
+    assert.deepEqual(first.events, [message]);
+    assert.equal(first.stopReason, 'limit');
+    assert.equal(first.nextAfter, message.id);
+    assert.equal(first.accountId, accountId);
+    assert.match(first.origin, /^http:\/\/127\.0\.0\.1:\d+$/);
+    assert.deepEqual(first.types, [message.type]);
+    assert.match(first.warning, /service\.message\.created.*services:read/);
+    const resume = {after:first.nextAfter};
+    const empty = (await updates(resume)).structuredContent.result;
+    assert.deepEqual(empty, {...first, events:[], stopReason:'window_elapsed'});
+    for (const code of ['MARKETPLACE_PROTOCOL','MARKETPLACE_UNAVAILABLE','AUTHORIZATION_DENIED','MARKETPLACE_PROTOCOL']) {
+      const failure = await updates(resume);
+      assert.equal(failure.structuredContent.error.code, code);
+      assert.doesNotMatch(JSON.stringify(failure), /private upstream diagnostic/);
+    }
+    assert.deepEqual(requests.map(r => r.cursor), [undefined,message.id,message.id,message.id,message.id,message.id]);
+    assert.ok(requests.every(r => r.path === '/v1/agent/events' && r.types === message.type && r.authorization === 'Bearer ' + credential));
+    assert.ok(catalogHeaders.every(value => value === undefined));
+    assert.ok(!(await readdir(home)).some(name => name.startsWith('events-')));
+  } finally { await client.close(); }
 });
 
 test('saved selections pause, replace the feed after enqueue, and resume the original checkpoint', {timeout:30_000}, async t => {

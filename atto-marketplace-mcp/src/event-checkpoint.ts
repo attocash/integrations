@@ -16,7 +16,7 @@ export class EventCheckpoint {
   cursor: string | undefined;
 
   constructor(home: string, origin: string, partition: string, types: string,
-    selection?: {mode: 'saved' | 'all'; profile: string | null}) {
+    selection?: {mode: 'saved' | 'all' | 'work'; profile: string | null}) {
     this.selected = types.split(',');
     const identity = selection ? [selection.mode, origin, partition, selection.profile] : [origin, partition, types];
     const key = createHash('sha256').update(JSON.stringify(identity)).digest('hex');

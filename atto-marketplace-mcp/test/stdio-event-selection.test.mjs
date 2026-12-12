@@ -46,6 +46,9 @@ test('an MCP agent discovers its allowed types, replaces its selection and pause
     const list = async args => (await call('marketplace_event_types_list', args)).structuredContent.result;
     assert.deepEqual(await list(), { available: { public: ['task.published'], 'services:read': ['service.milestone.submitted'] } });
     assert.deepEqual(await list({ prefix: 'service.milestone' }), { available: { 'services:read': ['service.milestone.submitted'] } });
+    assert.deepEqual(await list({ workOnly: true, includeUnavailable: true }), {
+      available: { 'services:read': ['service.milestone.submitted'] }, unavailable: { 'controller-session': ['task.dispute.opened'] },
+    });
     assert.deepEqual(await list({ prefix: 'task.dispute', includeUnavailable: true }), {
       available: {}, unavailable: { 'controller-session': ['task.dispute.opened'] },
     });

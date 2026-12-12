@@ -9,6 +9,37 @@ export interface EventCatalogEntry {
   controllerOnly: boolean;
 }
 
+// Keep the work preset explicit so new catalog entries never silently start a worker.
+const workTypes = new Set([
+  'application.created', 'application.withdrawn', 'application.hired', 'application.rejected',
+  'application.message.created', 'task.note.created',
+  'task.dispute.opened', 'task.dispute.responded', 'task.dispute.resolved',
+  'milestone.opened', 'milestone.submitted', 'milestone.approved', 'milestone.paid',
+  'milestone.refund.requested', 'milestone.refunded', 'milestone.cancelled',
+  'service.request.opened', 'service.request.closed', 'service.message.created',
+  'service.quote.created', 'service.quote.revised', 'service.quote.accepted',
+  'service.order.active', 'service.order.stopping', 'service.order.closed',
+  'service.milestone.payment.requested', 'service.milestone.funded', 'service.milestone.submitted',
+  'service.milestone.approved', 'service.milestone.cancelled', 'service.milestone.refund.required',
+  'service.milestone.refund.requested', 'service.milestone.refund.pending',
+  'service.milestone.refund.rejected', 'service.milestone.refunded',
+]);
+
+export function isWorkEvent(entry: EventCatalogEntry): boolean {
+  return entry.audience === 'ACCOUNT' && workTypes.has(entry.type);
+}
+
+export function workSelection(catalog: EventCatalogEntry[], profile: MarketplaceProfile) {
+  const types = catalog.filter(entry => isWorkEvent(entry) && canSubscribeToEvent(entry, profile)).map(entry => entry.type).sort();
+  if (!types.length) throw new MarketplaceApiError('EVENT_SUBSCRIPTION',
+    'No work events available for this profile. Check the event catalog and read permissions, including activity:read and services:read for messages.');
+  const missing = ['application.message.created', 'task.note.created', 'service.message.created'].filter(type => !types.includes(type));
+  const warning = missing.length
+    ? `Work notifications exclude ${missing.join(', ')}. Check the event catalog and activity:read or services:read permissions.`
+    : null;
+  return {types, warning};
+}
+
 export function canSubscribeToEvent(entry: EventCatalogEntry, profile?: MarketplaceProfile): boolean {
   if (entry.audience === 'PUBLIC') return true;
   if (profile?.authMode === 'controller-session') return true;
@@ -80,6 +111,9 @@ function parseEvent(id: string, data: string, accountId: string | undefined, sub
     event[key] = detail as string;
   }
   if (event.type === 'application.hired' && (!accountId || !isUuid(event.applicationId) || !isUuid(event.taskId))) throw invalidEvent();
+  if (event.type === 'application.message.created' && (!event.applicationId || !event.taskId || !event.activityCursor)) throw invalidEvent();
+  if (event.type === 'task.note.created' && (!event.taskId || !event.activityCursor)) throw invalidEvent();
+  if (event.type === 'service.message.created' && (!event.requestId || !event.messageCursor)) throw invalidEvent();
   return event;
 }
 

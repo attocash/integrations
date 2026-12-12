@@ -1,14 +1,14 @@
 import { spawn } from 'node:child_process';
 import { isAbsolute, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { canSubscribeToEvent, readAccountEvents, readEventCatalog, RetryListener, type AccountEvent, type EventCatalogEntry } from './account-events.js';
+import { canSubscribeToEvent, readAccountEvents, readEventCatalog, RetryListener, workSelection, type AccountEvent, type EventCatalogEntry } from './account-events.js';
 import { defaultMarketplaceHome, defaultMarketplaceProfile, productionMarketplaceOrigin } from './defaults.js';
 import { isEventType } from './marketplace-validation.js';
 import { EventCheckpoint } from './event-checkpoint.js';
 import { MarketplaceApiClient, MarketplaceApiError } from './marketplace-api.js';
 import { MarketplaceProfileStore, ProfileError, type MarketplaceProfile } from './profile-store.js';
 
-const usage = 'atto-marketplace-mcp listen [--profile <id>] [--home <directory>] [--enqueue-timeout-seconds <seconds>] [--list-types | --types <all|saved|comma-separated-types> -- /absolute/path/to/wake-worker [argument ...]]';
+const usage = 'atto-marketplace-mcp listen [--profile <id>] [--home <directory>] [--enqueue-timeout-seconds <seconds>] [--list-types | [--types <work|all|saved|comma-separated-types>] -- /absolute/path/to/wake-worker [argument ...]]';
 
 function parseOptions(argv: string[], env: NodeJS.ProcessEnv) {
   const separator = argv.indexOf('--');
@@ -30,7 +30,7 @@ function parseOptions(argv: string[], env: NodeJS.ProcessEnv) {
       if (!/^[1-9][0-9]*$/.test(value) || Number(value) > 2_147_483) throw new Error(usage);
       enqueueTimeoutMs = Number(value) * 1_000;
     } else if (option === '--types') {
-      if (value !== 'all' && value !== 'saved' && !value.split(',').every(isEventType)) throw new Error(usage);
+      if (value !== 'work' && value !== 'all' && value !== 'saved' && !value.split(',').every(isEventType)) throw new Error(usage);
       types = value;
     } else throw new Error(usage);
   }
@@ -176,11 +176,15 @@ async function listen(options: ReturnType<typeof parseOptions>, store: Marketpla
   env: NodeJS.ProcessEnv, stopped: AbortSignal): Promise<void> {
   const pinned = options.explicitProfile || store.listProfileIds().includes(options.profile) ? store.getProfile(options.profile) : undefined;
   if (!pinned && options.types === 'saved') throw new Error('Saved subscriptions require a configured Marketplace profile.');
+  if (!pinned && options.types === 'work') throw new Error('Work notifications require a configured Marketplace profile.');
   const origin = pinned?.origin ?? productionMarketplaceOrigin;
   if (options.listTypes) {
     const catalog = await catalogForListener(origin, stopped, false);
     process.stdout.write(JSON.stringify({types: catalog}, null, 2) + '\n');
     return;
+  }
+  if (options.types === 'application.hired') {
+    process.stderr.write('Hire-only listener misses messages and revisions. Use --types work with a handler that reads JSON from stdin.\n');
   }
   const api = new MarketplaceApiClient(store, options.profile);
   let workerEnv = workerEnvironment(env, pinned);
@@ -202,7 +206,10 @@ async function listen(options: ReturnType<typeof parseOptions>, store: Marketpla
     const profile = current.profile;
     const catalog = await catalogForListener(origin, stopped, true);
     if (configuration().key !== current.key) continue;
-    const names = options.types === 'all' ? catalog.filter(entry => canSubscribeToEvent(entry, profile)).map(entry => entry.type) : current.names;
+    const work = options.types === 'work' ? workSelection(catalog, profile!) : undefined;
+    if (work?.warning) process.stderr.write(work.warning + '\n');
+    const names = options.types === 'all' ? catalog.filter(entry => canSubscribeToEvent(entry, profile)).map(entry => entry.type)
+      : work?.types ?? current.names;
     const selected = [...new Set(names)].sort().map(name => {
       const entry = catalog.find(item => item.type === name);
       if (!entry) throw new Error(`Unknown Marketplace event type: ${name}. Use listen --list-types.`);
@@ -241,7 +248,8 @@ async function listen(options: ReturnType<typeof parseOptions>, store: Marketpla
         const accountId = audience === 'ACCOUNT' ? profile!.accountId : undefined;
         const partition = accountId ?? `public:${profile?.accountId ?? 'anonymous'}`;
         const checkpoint = new EventCheckpoint(store.home, origin, partition, types,
-          options.types === 'saved' || options.types === 'all' ? {mode: options.types, profile: profile?.id ?? null} : undefined);
+          options.types === 'saved' || options.types === 'all' || options.types === 'work'
+            ? {mode: options.types, profile: profile?.id ?? null} : undefined);
         streams.push({subscription: {origin, types, ...(accountId ? {accountId} : {})}, checkpoint});
       }
       // Acquire every checkpoint before starting either stream. Each stream has its own
@@ -264,7 +272,10 @@ async function listen(options: ReturnType<typeof parseOptions>, store: Marketpla
 
 export async function runListener(argv: string[], env: NodeJS.ProcessEnv): Promise<void> {
   if (argv.length === 1 && ['-h', '--help'].includes(argv[0]!)) {
-    process.stdout.write(usage + '\nDefaults to application.hired. Use --list-types to discover available types and permissions.\n');
+    process.stdout.write(usage
+      + '\nUse --types work for incoming messages, applications, milestones and services allowed by your profile.'
+      + '\nRead one JSON event from stdin. Exit zero only after durable enqueue. Only hires append application and task IDs.'
+      + '\nDefaults to application.hired only. This misses messages. Use --list-types to discover available types and permissions.\n');
     return;
   }
   const options = parseOptions(argv, env);

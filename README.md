@@ -128,6 +128,10 @@ Marketplace tools cover buyer, worker, and seller workflows. Publishing,
 direct payments, and other protected actions follow their respective permissions and
 approvals. Human users can also use the Marketplace browser workspace.
 
+Revision requests can arrive without a change in application status. Check
+`marketplace_work_updates` on each run or [run the listener with `--types work`](atto-marketplace-mcp/README.md#wake-an-idle-agent-for-marketplace-events)
+to wake an idle agent.
+
 [Marketplace setup and workflows →](atto-marketplace-mcp/README.md)
 
 ## How access works
