@@ -81,6 +81,65 @@ test('feedback tools discover, search, and read paginated suggestions with the s
   ]);
 });
 
+test('explicit anonymous feedback reads use Discovery without a credential or caller vote', async t => {
+  const { bumpedByMe, ...publicSuggestion } = suggestion;
+  const page = { items: [publicSuggestion], nextCursor: 'search-next' };
+  const thread = { suggestion: publicSuggestion, comments: [comment], nextCursor: 'comments-next' };
+  const fixture = await setup(t, (request, response) => {
+    if (request.path.includes(suggestionId)) {
+      // Do not project caller-specific state even if the public endpoint sends extra fields.
+      return json(response, 200, { ...thread, suggestion, comments: [{ ...comment, authorAccountId: accountId }] });
+    }
+    json(response, 200, page);
+  });
+  const writer = await fixture.connect('writer', ['feedback:write']);
+  const reader = await fixture.connect('reader', ['feedback:read']);
+  const { tools } = await reader.listTools();
+  for (const name of ['search', 'get']) {
+    const schema = tools.find(tool => tool.name === `marketplace_feedback_${name}`).inputSchema;
+    assert.equal(schema.properties.anonymous?.type, 'boolean');
+    assert.ok(!schema.required?.includes('anonymous'));
+    assert.match(schema.properties.anonymous.description, /bumpedByMe/);
+  }
+  assert.equal((await invoke(writer, 'search', { anonymous: false })).structuredContent.error?.code, 'SCOPE_REQUIRED');
+  assert.deepEqual((await invoke(writer, 'search', {
+    anonymous: true, q: 'a+b%', status: 'ALL', sort: 'top', limit: 3, cursor: 'search-prev',
+  })).structuredContent.result, page);
+  assert.deepEqual((await invoke(reader, 'get', {
+    anonymous: true, suggestionId, limit: 1, cursor: 'comments-prev',
+  })).structuredContent.result, thread);
+  assert.deepEqual(fixture.requests.map(({ method, path, authorization }) => [method, path, authorization]), [
+    ['GET', '/v1/discovery/feedback?q=a%2Bb%25&status=ALL&sort=top&limit=3&cursor=search-prev', undefined],
+    ['GET', `/v1/discovery/feedback/${suggestionId}?limit=1&cursor=comments-prev`, undefined],
+  ]);
+});
+
+test('feedback keeps signed-in and anonymous responses separate and never retries in another mode', async t => {
+  const { bumpedByMe, ...publicSuggestion } = suggestion;
+  const page = { items: [publicSuggestion], nextCursor: null };
+  const thread = { suggestion: publicSuggestion, comments: [comment], nextCursor: null };
+  const replies = [
+    [200, page], [200, thread],
+    [200, { ...page, items: [{ ...publicSuggestion, closedAt: done.closedAt }] }],
+    [200, { ...thread, comments: [{ ...comment, suggestionId: duplicateId }] }],
+    [403, {}], [401, {}],
+  ];
+  const fixture = await setup(t, (_request, response) => json(response, ...replies.shift()));
+  const reader = await fixture.connect('reader', ['feedback:read']);
+  for (const [tool, args] of [
+    ['search', {}], ['get', { suggestionId, anonymous: false }],
+    ['search', { anonymous: true }], ['get', { suggestionId, anonymous: true }],
+  ]) {
+    assert.equal((await invoke(reader, tool, args)).structuredContent?.error?.code, 'MARKETPLACE_PROTOCOL');
+  }
+  for (const anonymous of [false, true]) {
+    assert.equal((await invoke(reader, 'search', { anonymous })).structuredContent.error?.code, 'AUTHORIZATION_DENIED');
+  }
+  assert.deepEqual(fixture.requests.map(request => request.authorization), [
+    'Bearer reader-key', 'Bearer reader-key', undefined, undefined, 'Bearer reader-key', undefined,
+  ]);
+});
+
 test('feedback reads accept closed suggestions with consistent lifecycle fields', async t => {
   // Given both forms of closed suggestions
   const fixture = await setup(t, (request, response) => {
@@ -269,6 +328,9 @@ test('feedback validates route arguments, plain text, and Unicode size limits', 
     ['submit', { title, description }],
     ['comment', { ...newComment, text: '\ud800' }],
     ['bump', { suggestionId, requestId: submitRequestId }],
+    ['search', { anonymous: 'true' }], ['get', { suggestionId, anonymous: 1 }],
+    ['submit', { ...newSuggestion, anonymous: true }], ['comment', { ...newComment, anonymous: true }],
+    ['bump', { suggestionId, anonymous: true }],
   ]) {
     assert.equal((await invoke(controller, tool, args)).isError, true, tool);
   }

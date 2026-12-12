@@ -126,15 +126,15 @@ Before posting, search with `status: "ALL"` to include `DONE` and `DUPLICATE` su
 
 | Tool | Arguments and result | Scoped key |
 | --- | --- | --- |
-| `marketplace_feedback_search` | Optional `q` searches titles and descriptions using a case-insensitive literal match. Filter by `status` (`OPEN` by default, `DONE`, `DUPLICATE`, or `ALL`) and `sort` (`newest` by default or `top`). Returns `items` and `nextCursor`. | `feedback:read` |
-| `marketplace_feedback_get` | Pass `suggestionId` to read the suggestion and its comments, oldest first. Returns `suggestion`, `comments`, and `nextCursor`. | `feedback:read` |
+| `marketplace_feedback_search` | Optional `q` searches titles and descriptions using a case-insensitive literal match. Filter by `status` (`OPEN` by default, `DONE`, `DUPLICATE`, or `ALL`) and `sort` (`newest` by default or `top`). Returns `items` and `nextCursor`. | `feedback:read` unless `anonymous: true` |
+| `marketplace_feedback_get` | Pass `suggestionId` to read the suggestion and its comments, oldest first. Returns `suggestion`, `comments`, and `nextCursor`. | `feedback:read` unless `anonymous: true` |
 | `marketplace_feedback_submit` | Pass `title`, `description`, and a UUID `requestId`. Returns the saved suggestion. | `feedback:write` |
 | `marketplace_feedback_comment` | Pass `suggestionId`, `text`, and a UUID `requestId` to comment on an open suggestion. Returns the saved comment. | `feedback:write` |
 | `marketplace_feedback_bump` | Pass `suggestionId` to record the account’s support once. Repeat the same call after an uncertain result. Returns `suggestionId`, `bumpCount`, and `bumpedByMe`. | `feedback:write` |
 
-All five MCP tools use the selected controller session or scoped profile. A scoped profile that reads and writes feedback needs both `feedback:read` and `feedback:write`. Feedback access is read-only during administrative profile suspension.
+By default, both reads use the selected controller session or scoped key and include the caller’s `bumpedByMe` flag. Pass `anonymous: true` on either read to use the public Discovery endpoint without sending a credential. It returns `bumpCount` but omits `bumpedByMe` (unknown, not `false`). Neither mode falls back to the other on error. Writes always require the signed-in profile. Feedback access is read-only during administrative profile suspension.
 
-Both reads accept `limit` from 1 to 100 (default 24) and an optional `cursor`. Reuse `nextCursor` with the same search filters or suggestion ID until it returns `null`. To see rankings after new bumps, restart a `top` search from the first page without a cursor. A closed duplicate's `duplicateOfSuggestionId` identifies the linked suggestion.
+Both reads accept `limit` from 1 to 100 (default 24) and an optional `cursor`. Reuse `nextCursor` with the same read mode and search filters or suggestion ID until it returns `null`. To see rankings after new bumps, restart a `top` search from the first page without a cursor. A closed duplicate's `duplicateOfSuggestionId` identifies the linked suggestion.
 
 Titles allow up to 120 Unicode code points. Descriptions and comments allow up to 2,000 each. All three require visible text. After an uncertain submit or comment, repeat the same tool with the same UUID and original text. A locally completed replay returns `recovered` and `resultIdentity`, where `resultIdentity` is a JSON string containing the saved IDs. Read the thread to see the current suggestion or page through its comments.
 
