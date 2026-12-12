@@ -24,6 +24,8 @@ test('marketplace_tasks_history_search sends strict anonymous filters and valida
   const page = publicHistoryPage(receipt);
   const xnoPage = structuredClone(page);
   for (const item of xnoPage.items) item.task.asset = 'XNO';
+  // The API also returns updatedAt at microsecond precision without a rating summary.
+  xnoPage.items[0].task.updatedAt = '2026-10-02T00:00:00.325286Z';
   // Older Marketplace servers returned refunded tasks in unfiltered history.
   page.items[1].task.state = 'REFUNDED';
   page.items[0].task.rating = { score: 0, reviewCount: 1 };
@@ -44,6 +46,11 @@ test('marketplace_tasks_history_search sends strict anonymous filters and valida
         message: 'cursor belongs to account 11111111-1111-4111-8111-111111111111 and token private-refresh-secret' });
     }
     if (url.searchParams.get('asset') === 'XNO') return json(res, 200, xnoPage);
+    if (url.searchParams.get('q') === 'malformed') {
+      const malformed = structuredClone(page);
+      malformed.items[0].task.updatedAt = 'invalid-timestamp';
+      return json(res, 200, malformed);
+    }
     if (url.searchParams.get('q') === 'unsafe') {
       const unsafe = structuredClone(page);
       unsafe.items[0].task.applicationId = 'private-application-id';
@@ -88,6 +95,7 @@ test('marketplace_tasks_history_search sends strict anonymous filters and valida
       cursor: 'cursor-bound-to-other-filters', state: 'EXPIRED',
     } });
     const unsafeProjection = await client.callTool({ name: 'marketplace_tasks_history_search', arguments: { q: 'unsafe' } });
+    const malformedPage = await client.callTool({ name: 'marketplace_tasks_history_search', arguments: { q: 'malformed' } });
 
     // Then only public fields pass validation, every request is unauthenticated GET, and filter-bound cursors give fixed restart guidance.
     assert.equal(defaultPage.isError, undefined);
@@ -128,9 +136,13 @@ test('marketplace_tasks_history_search sends strict anonymous filters and valida
     assert.equal(JSON.stringify(mismatchedCursor).includes('cursor-bound-to-other-filters'), false);
     assert.equal(unsafeProjection.isError, true);
     assert.equal(unsafeProjection.structuredContent.error.code, 'MARKETPLACE_PROTOCOL');
-    assert.equal(JSON.stringify(unsafeProjection).includes('private-application-id'), false);
+    assert.match(unsafeProjection.structuredContent.error.message, /unexpected fields.*@attocash\/marketplace-mcp.*restart/i);
+    assert.doesNotMatch(JSON.stringify(unsafeProjection), /applicationId|private-application-id/);
+    assert.deepEqual(malformedPage.structuredContent.error, {
+      code: 'MARKETPLACE_PROTOCOL', message: 'Marketplace returned an invalid public task history.',
+    });
     assert.ok(requests.every((request) => request.method === 'GET' && request.authorization === undefined));
-    assert.equal(requests.length, 4);
+    assert.equal(requests.length, 5);
   } finally {
     await close(client, http, fixture);
   }

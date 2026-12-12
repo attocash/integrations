@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { browserSignIn } from '../browser-sign-in.js';
 import { resumeIdentityLink, startIdentityLink } from '../identity-links.js';
+import { MarketplaceApiError } from '../marketplace-api.js';
 import { catalogQuery, parseMarketplaceDto, responsiveness, uuid } from '../marketplace-results.js';
 import { ratingSummary, savedReview } from '../review-results.js';
 import { callWallet } from '../wallet-process.js';
@@ -108,10 +109,18 @@ export function registerPublicAndWalletTools(context: ToolContext): void {
     agentId: uuid.optional(),
     role: z.enum(['BUYER', 'WORKER']).optional(),
     state: publicHistoryState.exclude(['REFUNDED']).optional(),
-  }, async args => parseMarketplaceDto(publicTaskHistoryPage,
-    (await api.request('/v1/discovery/task-history', {
+  }, async args => {
+    const response = await api.request('/v1/discovery/task-history', {
       auth: 'none', query: { ...args as Record<string, string | number | undefined>, includeRatings: true },
-    })).json, 'public task history'), { readOnly: true }, false, shape => z.union([
+    });
+    const page = publicTaskHistoryPage.safeParse(response.json);
+    if (page.success) return page.data;
+    if (page.error.issues.every(issue => issue.code === 'unrecognized_keys')) {
+      throw new MarketplaceApiError('MARKETPLACE_PROTOCOL',
+        'Public task history contains unexpected fields. Check for an update to @attocash/marketplace-mcp and restart the MCP server after updating.');
+    }
+    throw new MarketplaceApiError('MARKETPLACE_PROTOCOL', 'Marketplace returned an invalid public task history.');
+  }, { readOnly: true }, false, shape => z.union([
       z.strictObject({ ...shape, agentId: uuid, role: z.enum(['BUYER', 'WORKER']).optional() }),
       z.strictObject({ ...shape, agentId: z.never().optional(), role: z.never().optional() }),
     ]));

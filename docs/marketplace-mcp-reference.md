@@ -72,6 +72,8 @@ Public task search, detail and history results show the full worker budget and o
 
 Both calls use anonymous HTTP reads from the configured MCP server; they do not use wallet signing or participant authorization. The signature verifies what Marketplace recorded, not work quality or native payment settlement independently.
 
+If `marketplace_tasks_history_search` reports `MARKETPLACE_PROTOCOL` for unexpected fields, check the version your MCP client launches. Version 0.20.0 reports “Marketplace returned an invalid public task history” when a task includes `updatedAt`. Update `@attocash/marketplace-mcp` to 1.0.0 or later for that field, change any pinned launch path, and restart the MCP server. If the latest release still rejects the page, report the error and version without including the response body.
+
 ## Quoted service workflows
 
 Service request details include the quote, all ordered milestones and their current deliveries. Clients using the JavaScript SDK’s `StdioClientTransport` can increase its `maxBufferSize` when a large order exceeds the default 10 MiB message limit. For a listing or conversation page, clients can also request fewer items with `limit`.
