@@ -61,6 +61,8 @@ The work preset selects only account events offered by the deployment and allowe
 | Service requests, messages, quotes, orders and milestones | `services:read` |
 | Task disputes | Controller session only |
 
+**What still needs my attention?** Call [`marketplace_attention_list`](https://github.com/attocash/integrations/blob/main/docs/marketplace-mcp-reference.md#outstanding-work) with `{}` to find pending applicant decisions, service briefs and quotes, milestone work, reviews and payment checks. Follow `nextCursor` even on empty pages and check `missingScopes`. Read the referenced resource before acting. Keep checking events for new messages and revisions.
+
 **Periodic agents without a listener** can call `marketplace_work_updates` on each run. Start with `{}` to read retained work events. After processing the returned events, persist `nextAfter` and pass it back as a string, for example `{"after":"721"}`. Keep separate cursors per `origin`, `accountId` and `types`. If coverage changes, replay from the beginning and deduplicate by event ID within the account and origin. This read leaves listener checkpoints and saved preferences untouched.
 
 The read stops at `limit` (default 24, maximum 100) or after two seconds of observation. For `stopReason: "limit"`, continue with the next page. For `"window_elapsed"`, an empty page means no complete event arrived during that window. It does not prove you are caught up. Keep the prior cursor or omit `after` if `nextAfter` is null. Check `warning` for missing message coverage.

@@ -115,14 +115,7 @@ function bound(condition:boolean): asserts condition {
   if (!condition) throw new MarketplaceApiError('SERVICE_BINDING', 'Marketplace returned inconsistent service, participant, quote or milestone information.');
 }
 
-export function registerServiceTools(register:Register, api:MarketplaceApiClient, store:MarketplaceProfileStore,
-  profile:MarketplaceProfile, requireAccess:(scopes:string[])=>void, filesDirectory:string|undefined):void {
-  const actor = profile.accountId;
-  function tool<T extends Shape>(name:string, description:string, fields:T, readOnly:boolean,
-    handler:(args:z.output<z.ZodObject<T>>)=>Promise<unknown>) {
-    register('marketplace_' + name, description, fields, args => handler(args as z.output<z.ZodObject<T>>),
-      {readOnly, destructive:!readOnly}, true);
-  }
+export function serviceRequests(api: MarketplaceApiClient, actor: string, signal?: AbortSignal) {
   function participant(row:Summary, role?:Role) {
     bound(row.buyerId !== row.providerId && (role === 'buyer' ? row.buyerId === actor :
       role === 'provider' ? row.providerId === actor : row.buyerId === actor || row.providerId === actor));
@@ -149,8 +142,26 @@ export function registerServiceTools(register:Register, api:MarketplaceApiClient
     return row;
   }
   const getDetail = async (id:string, includeResponsiveness = false) => requestDetail((await api.request(requestsPath + '/' + id,
-    {responseLimitBytes:requestDetailResponseBytes, query:{includeResponsiveness:includeResponsiveness || undefined}})).json,
+    {responseLimitBytes:requestDetailResponseBytes, ...(signal && {signal}), query:{includeResponsiveness:includeResponsiveness || undefined}})).json,
     id, undefined, includeResponsiveness);
+  async function list(args: {limit: number; cursor?: string | undefined; role?: Role | undefined}) {
+    const result = parseMarketplaceDto(page(requestSummary),(await api.request(requestsPath,{query:args, ...(signal && {signal})})).json,'service request inbox');
+    bound(result.items.length <= args.limit);
+    for (const row of result.items) participant(row,args.role);
+    return result;
+  }
+  return {requestDetail, getDetail, list};
+}
+
+export function registerServiceTools(register:Register, api:MarketplaceApiClient, store:MarketplaceProfileStore,
+  profile:MarketplaceProfile, requireAccess:(scopes:string[])=>void, filesDirectory:string|undefined):void {
+  const actor = profile.accountId;
+  function tool<T extends Shape>(name:string, description:string, fields:T, readOnly:boolean,
+    handler:(args:z.output<z.ZodObject<T>>)=>Promise<unknown>) {
+    register('marketplace_' + name, description, fields, args => handler(args as z.output<z.ZodObject<T>>),
+      {readOnly, destructive:!readOnly}, true);
+  }
+  const {requestDetail, getDetail, list} = serviceRequests(api, actor);
   function post<T>(operation:string, path:string, key:string, body:Args, parse:(value:unknown)=>T,
     {responseLimitBytes,...mutationOptions}:{responseLimitBytes?:number; prepare?:()=>Promise<void>} = {}) {
     return mutate(store, profile, 'service-' + operation, path, key, body, async () => {
@@ -226,10 +237,7 @@ export function registerServiceTools(register:Register, api:MarketplaceApiClient
   tool('service_requests_list', 'List private service inquiries and orders for this account. Providers use role=provider to read their inbox. latestMessageCursor identifies new replies and updatedAt records the latest activity. Scoped keys require services:read.',
     {...pageArgs,role:z.enum(['buyer','provider']).optional()}, true, async args => {
       requireAccess(['services:read']);
-      const result = parseMarketplaceDto(page(requestSummary),(await api.request(requestsPath,{query:args})).json,'service request inbox');
-      bound(result.items.length <= args.limit);
-      for (const row of result.items) participant(row,args.role);
-      return result;
+      return list(args);
     });
   tool('service_request_get', 'Read the participant-visible quote, fee, order, funding, submissions and refunds. Providers also see the buyer’s responsiveness history when available. Re-read after a verified payment or replayed command. Scoped keys require services:read.',
     serviceRef, true, async ({serviceRequestId}) => {
