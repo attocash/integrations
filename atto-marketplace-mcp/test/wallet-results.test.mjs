@@ -161,3 +161,10 @@ test('Given a Nano node behind the frozen payment baseline, when returning the w
   const failure=new NanoWalletError('NATIVE_BASELINE_UNAVAILABLE','The confirmed Nano frontier differs from the frozen payment baseline.');
   assert.equal(publicWalletErrorCode(failure),'NATIVE_BASELINE_UNAVAILABLE');
 });
+
+test('Given a Nano request ID reused with different terms, when returning the wallet error, then it keeps the shared request conflict code',async()=>{
+  const {NanoWalletError}=await import('@attocash/atto-marketplace-nano-adapter');
+  // The adapter journal raises this from transfer.send and payment.prepare when an operation ID is already bound to other terms.
+  const failure=new NanoWalletError('HANDLE_REUSE','This Nano operation identity is already bound to different terms.');
+  assert.equal(publicWalletErrorCode(failure),'REQUEST_CONFLICT');
+});
