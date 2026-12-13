@@ -6,6 +6,7 @@ import { NanoRpcClient, DEV_GENESIS_ACCOUNT, DEV_GENESIS_HASH, MAIN_GENESIS_ACCO
 import { canonical, defaultDataDirectory, exactKeys, loadConfiguration, positiveRaw, sha256, text, withPrivateKey, type NanoWalletConfiguration } from './configuration.js';
 import { signControllerProof, validateControllerProof, verifyNanoMessage, type ControllerProofRequest } from './controller.js';
 import { NanoJournal, type JournalRecord } from './journal.js';
+import { nanoReceiveAllowed, withNanoReceivePermission } from './receive-grant.js';
 import { fail } from './errors.js';
 import { checkRelayCandidateTerms, verifyRelayHeader, walletRelayTerms } from './relay.js';
 export type NanoRpc = Pick<NanoRpcClient, 'requirePinnedNetwork' | 'accountSnapshot' | 'accountSnapshotOrNotFound' | 'blockInfo' | 'generateWork' | 'generateOpenWork' | 'process' | 'processDevOpen' | 'receivable' | 'receivableExists' | 'verifyFrontierState' | 'validSourceBlock' | 'validConfirmedBlock' | 'requireLoopbackDevelopmentEndpoint'>;
@@ -137,7 +138,7 @@ export class NanoWallet {
     }
     private requireReceiveAuthority(): void {
         this.refreshPolicy();
-        if (!this.configuration.grants.externalTransfers)
+        if (!nanoReceiveAllowed(this.dataDir, this.configuration))
             fail('PERMISSION_DENIED');
     }
     private async locked<T>(action: () => Promise<T>): Promise<T> {
@@ -481,8 +482,13 @@ export class NanoWallet {
         const root = account.frontier === ZERO_HASH ? upperHex(addressPublicKey(this.configuration.sourceAddress)) : account.frontier;
         const work = await this.rpc.generateOpenWork(root);
         const block = await withPrivateKey(this.configuration, key => {
-            if (!devOnly) this.requireReceiveAuthority();
-            return NanoStateBlock.signed(key, account.frontier, account.representative, account.balance + amount, hash, work);
+            const sign = () => NanoStateBlock.signed(key, account.frontier, account.representative, account.balance + amount, hash, work);
+            if (devOnly) return sign();
+            this.refreshPolicy();
+            return withNanoReceivePermission(this.dataDir, this.configuration, allowed => {
+                if (!allowed) fail('PERMISSION_DENIED');
+                return sign();
+            });
         });
         if (!validWork(this.configuration.network, 0, true, root, work))
             fail('RPC_UNAVAILABLE');
@@ -603,11 +609,12 @@ export class NanoWallet {
     }
 }
 export async function dispatchNanoOperation(env: NodeJS.ProcessEnv, operation: string, args: Record<string, unknown> = {},
-    selectWorkProvider?: NanoWalletOpenOptions['selectWorkProvider']): Promise<Record<string, unknown>> {
+    selectWorkProvider?: NanoWalletOpenOptions['selectWorkProvider'], expected?: NanoWalletConfiguration): Promise<Record<string, unknown>> {
     if (operation === 'message.verify')
         return { valid: verifyMessageArgs(args) };
     const wallet = NanoWallet.open({ dataDir: defaultDataDirectory(env), ...(selectWorkProvider && { selectWorkProvider }) });
     try {
+        if (expected && !isDeepStrictEqual(wallet.configuration, expected)) fail('WALLET_CONFIGURATION_CHANGED');
         return await wallet.call(operation, args);
     }
     finally {

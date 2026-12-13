@@ -59,6 +59,19 @@ test('Atto source binding and CLI authority cannot be replaced by Marketplace pr
   assert.throws(()=>assertAttoWalletWrite(f.env,status,'receive'),{code:'PERMISSION_DENIED'});
 });
 
+test('a shared Atto receive grant is independent of payment access and follows its exact native index',async t=>{
+  const f=await fixture(t);
+  const selection=await saveWalletSelection(f.home,{attoDirectory:f.directory,attoAccess:access});
+  const native={...status,mcpAccess:'read-only',pool:{indexes:[0]},receiveIndexes:[7]};
+  assert.deepEqual(selectedAttoWallet(f.env,native).permissions,{externalTransfers:false,receive:true});
+  assert.doesNotThrow(()=>assertAttoWalletWrite(f.env,native,'receive'));
+  assert.throws(()=>assertAttoWalletWrite(f.env,native,'transfer.send'),{code:'PERMISSION_DENIED'});
+  assert.throws(()=>assertAttoWalletWrite(f.env,{...native,receiveIndexes:[0]},'receive'),{code:'PERMISSION_DENIED'});
+  assert.throws(()=>selectedAttoWallet(f.env,{...native,resetPending:true}),{code:'WALLET_SETUP_REQUIRED'});
+  await saveWalletSelection(f.home,selection);
+  assert.throws(()=>assertAttoWalletWrite(f.env,{...native,receiveIndexes:[]},'receive'),{code:'PERMISSION_DENIED'});
+});
+
 test('changing the selected Atto directory never carries purpose approval to another wallet',async t=>{
   // Given one saved account with funding authority.
   const f=await fixture(t),other=join(f.home,'other');await mkdir(other,{mode:0o700});

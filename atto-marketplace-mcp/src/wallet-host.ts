@@ -3,8 +3,9 @@ import { McpServer } from '@modelcontextprotocol/server';
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { z } from 'zod';
 import { createApplication, type ApplicationSession } from '@attocash/cli/core';
-import { createInternalMarketplaceWalletApplication } from '@attocash/cli/internal-marketplace';
-import { dispatchNanoOperation, loadConfiguration, defaultDataDirectory, type NanoWorkProvider } from '@attocash/atto-marketplace-nano-adapter';
+import { createInternalMarketplaceWalletApplication, inspectReceivingStatus } from '@attocash/cli/internal-marketplace';
+import { dispatchNanoOperation, loadConfiguration, defaultDataDirectory, nanoReceiveAllowed, type NanoWorkProvider } from '@attocash/atto-marketplace-nano-adapter';
+import { checkEarningOperation } from './earning-wallet.js';
 import { nanoWorkMethod, nanoWorkResult, usesMarketplaceWork } from './nano-work.js';
 import { selectedAttoWallet } from './wallet-access.js';
 import { canonicalWalletDestination, normalizeWalletResult, publicWalletIdentity } from './wallet-results.js';
@@ -21,6 +22,8 @@ export interface WalletRequest {
 
 /** Trusted, installed adapters only. Each adapter owns its key access, permissions and durable state. */
 export async function executeWalletRequest(request: WalletRequest, env: NodeJS.ProcessEnv, workProvider?: NanoWorkProvider): Promise<unknown> {
+  const target = checkEarningOperation(env, request);
+  if (request.operation === 'receive' && Object.hasOwn(request.input, 'representative')) throw walletError('INVALID_REQUEST');
   if (request.operation === 'transfer.send') request = {...request,input:{...request.input,
     destination:canonicalWalletDestination(request.asset, request.input.destination)}};
   const internal = request.operation === 'controller.sign';
@@ -33,13 +36,15 @@ export async function executeWalletRequest(request: WalletRequest, env: NodeJS.P
     const operation = request.operation === 'controller.sign' ? 'message.sign' : request.operation;
     const selected=request.operation==='controller.sign'&&env.MARKETPLACE_MCP_NANO_CONTROLLER_DATA_DIR
       ? {...env,MARKETPLACE_MCP_NANO_WALLET_DATA_DIR:env.MARKETPLACE_MCP_NANO_CONTROLLER_DATA_DIR}:env;
-    const dispatch = () => dispatchNanoOperation(selected, operation, request.input,
-      workProvider && (configuration => usesMarketplaceWork(configuration) ? workProvider : undefined));
+    const dispatch = (expected?: ReturnType<typeof loadConfiguration>) => dispatchNanoOperation(selected, operation, request.input,
+      workProvider && (configuration => usesMarketplaceWork(configuration) ? workProvider : undefined), expected);
     if (request.operation === 'controller.sign' || request.operation === 'payment.prepare'
       || request.operation === 'payment.status' || request.operation === 'payment.relay.check') return dispatch();
     let configuration: ReturnType<typeof loadConfiguration>;
+    let directory: string;
     try {
-      configuration = loadConfiguration(defaultDataDirectory(selected));
+      directory = defaultDataDirectory(selected);
+      configuration = loadConfiguration(directory, {readOnly:request.operation === 'identity.list'});
     } catch (error) {
       // Report configuration errors only for the two preflight reads. Do not
       // reinterpret RPC failures or the outcome of a write or recovery request.
@@ -49,17 +54,25 @@ export async function executeWalletRequest(request: WalletRequest, env: NodeJS.P
       }
       throw error;
     }
+    if ((target && (target.origin !== configuration.origin || target.audience !== configuration.audience))
+      || (target?.address !== undefined && target.address !== configuration.sourceAddress)
+      || (target?.index !== undefined && (target.index !== configuration.derivationIndex || target.network !== configuration.network))) {
+      throw walletError('WALLET_SETUP_REQUIRED');
+    }
     const identity = publicWalletIdentity({asset:'XNO',network:configuration.network,address:configuration.sourceAddress,
-      index:configuration.derivationIndex,permissions:{externalTransfers:configuration.grants.externalTransfers,receive:configuration.grants.externalTransfers}});
+      index:configuration.derivationIndex,permissions:{externalTransfers:configuration.grants.externalTransfers,receive:nanoReceiveAllowed(directory,configuration)}});
     // Status describes the configured account and grants. Configuration loading
     // validates its original shared journal binding without opening signing keys.
     if (request.operation === 'identity.list') return normalizeWalletResult(identity, request.operation, {}, request.input);
     if (request.operation === 'receive' && !identity.permissions.receive) throw walletError('PERMISSION_DENIED');
-    const result = await dispatch();
+    const result = await dispatch(configuration);
     return normalizeWalletResult(identity, request.operation, result, request.input);
   }
   const directory = env.MARKETPLACE_MCP_ATTO_WALLET_DATA_DIR;
   if (!directory || !isAbsolute(directory) || /[\0\r\n]/.test(directory)) throw walletError('WALLET_SETUP_REQUIRED');
+  if (target && request.operation === 'identity.list') {
+    return publicWalletIdentity({asset:'ATTO', ...selectedAttoWallet(env, inspectReceivingStatus(directory))});
+  }
   if (request.operation === 'controller.sign') {
     const app = createApplication({directory,access:'mcp'});
     try {
@@ -94,6 +107,7 @@ export async function executeWalletRequest(request: WalletRequest, env: NodeJS.P
     status = await app.call('wallet_status', {}) as Record<string, unknown>;
     selection = selectedAttoWallet(env, status);
     const identity = publicWalletIdentity({asset:'ATTO',...selection});
+    if (request.operation === 'receive' && !identity.permissions.receive) throw walletError('PERMISSION_DENIED');
     if (request.operation === 'payment.prepare' || request.operation === 'payment.status' || request.operation === 'payment.relay.check') {
       args.index = identity.index;
       return await app.call(names[request.operation], args);

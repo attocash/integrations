@@ -33,6 +33,9 @@ test('public session owns its lifecycle and exposes no recovery or storage acces
   for (const name of ['createWallet', 'backupMnemonic', 'store', 'ledger', 'secrets']) assert.equal(name in session, false);
   assert.equal(status.initialized, false);
   assert.equal(operations.length, 38);
+  for (const name of ['receive', 'receive_all']) {
+    assert.equal(operations.find(operation => operation.name === name).requiresWriteApproval, true);
+  }
   await assert.rejects(session.call('wallet_status'), { code: 'SESSION_CLOSED' });
   assert.deepEqual(errorResult(new Error('private dependency details')), {
     code: 'OPERATION_FAILED', message: 'The operation failed. Check wallet status and endpoint availability.',

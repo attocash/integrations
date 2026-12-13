@@ -162,7 +162,7 @@ test('private RECEIVE rechecks fresh shared pool authority after asynchronous ke
   const receiving = assert.rejects(mcp.call('receive', { index: 1, hash: incoming.hash }), { code: 'PERMISSION_DENIED' });
   await until(() => paused);
   const admitted = snapshots.at(-1);
-  assert.deepEqual(Object.keys(admitted).sort(), ['addresses', 'identity', 'initialized', 'mcpAccess', 'pool', 'settings']);
+  assert.deepEqual(Object.keys(admitted).sort(), ['addresses', 'identity', 'initialized', 'mcpAccess', 'pool', 'receiveIndexes', 'settings']);
   assert.equal(admitted.initialized, true);
   assert.equal(admitted.mcpAccess, 'spend');
   assert.equal(admitted.settings.network, 'LOCAL');

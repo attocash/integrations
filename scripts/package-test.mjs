@@ -263,6 +263,7 @@ try {
     join(root, 'atto-marketplace-mcp/test/node-wallet-host.test.mjs'),
     join(root, 'atto-marketplace-mcp/test/atto-payment-wallet-host.test.mjs'),
     join(root, 'atto-marketplace-mcp/test/wallet-results.test.mjs'),
+    join(root, 'atto-marketplace-mcp/test/earning-wallet.test.mjs'),
     join(root, 'atto-marketplace-mcp/test/receive-recovery-errors.test.mjs'),
     join(root, 'atto-marketplace-mcp/test/wallet-access.test.mjs'),
     join(root, 'atto-marketplace-mcp/test/compact-atto-setup.test.mjs'),

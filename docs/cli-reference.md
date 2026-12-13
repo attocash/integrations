@@ -228,6 +228,12 @@ more remain, or use `wallet receive` for continuous receiving across active
 accounts. Continuous receiving requires an initialized wallet, enabled automatic
 receiving, and at least one active account.
 
+Use `atto wallet receive grant <index>` to allow MCP to receive at a saved
+address on this network. Inspect the explicit grants with `atto wallet receive status`
+and remove one with `atto wallet receive revoke <index>`. Use the same
+`--data-dir` on every command. This does not start a receiver or change
+spending limits. Existing MCP spending access independently allows receiving.
+
 CLI commands print readable text by default, including when piped. Wallet import
 and creation show a confirmation and address; balances, payments, history, and
 watches show labeled values. Addresses, amounts, hashes, and cursors are never
@@ -589,9 +595,8 @@ show their index and activation state alongside their balance.
 
 Defaults use the Atto wallet's LIVE endpoints and twelve-representative pool.
 Automatic receiving is enabled with a minimum of `1 RAW`. It runs while
-`atto wallet receive` is running. MCP also runs it when that profile
-has locally approved spending access; read-only MCP does not receive funds or
-make other wallet changes. Finite CLI commands do their requested operation and
+`atto wallet receive` is running. MCP also runs it for active addresses with spending access or an explicit
+receive grant. Finite CLI commands do their requested operation and
 exit. Stop a persistent command with Ctrl+C.
 
 `wallet receive` reports pending payments, processing, confirmed receives, and

@@ -374,3 +374,30 @@ test('The core facade and MCP operation registry expose no wallet reset capabili
     assert.equal((await session.call('wallet_status')).initialized, false);
   } finally { await session.close(); }
 });
+
+test('terminal receive approval shows the selected account and reports remaining spending authority on revocation', async t => {
+  const f = await fixture(t, false);
+  const app = new AttoApplication({ directory: f.directory, secrets: { get: async () => null, set: async () => {} } });
+  const { identity } = await app.createWallet();
+  await app.close();
+  const change = action => run(f, ['--json', 'wallet', 'receive', action, '0'],
+    [{ prompt: 'to confirm this receive grant change: ', answer: action }]);
+  const granted = await change('grant');
+  assert.equal(granted.code, 0, granted.stderr);
+  assert.ok(granted.stderr.includes(identity.address));
+  assert.match(granted.stderr, /atto:live/);
+  assert.deepEqual((await status(f)).receiveIndexes, [0]);
+  assert.equal((await status(f)).mcpAccess, 'read-only');
+  const writer = f.open();
+  writer.store.set('spending.mcpAccess', 'spend');
+  await writer.close();
+  const revoked = await change('revoke');
+  assert.equal(revoked.code, 0, revoked.stderr);
+  assert.match(revoked.stderr, /still allow MCP to receive/);
+  assert.equal(JSON.parse(revoked.stdout).result.effectiveReceive, true);
+  assert.deepEqual((await status(f)).receiveIndexes, []);
+  for (const result of [granted, revoked]) {
+    assert.equal(result.trace.reads, 0);
+    noCredentialChanges(result);
+  }
+});

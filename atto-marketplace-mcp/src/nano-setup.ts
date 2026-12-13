@@ -29,6 +29,7 @@ export interface NanoInteractiveSetupOptions {
   advanced?: boolean;
   json?: boolean;
   resumeIntent?: Record<string, unknown>;
+  earningsNetwork?: NanoNetwork;
   prompt: (question: string) => Promise<string>;
 }
 
@@ -98,6 +99,7 @@ export async function prepareNanoWalletInteractive(options: NanoInteractiveSetup
     const config = loadConfiguration(directory);
     assertConnection(options, config);
     const originalPolicy = policyOf(config);
+    if (options.earningsNetwork) return existingPlan(options, directory, config, originalPolicy);
     const replace = options.advanced ? await choice(options, 'Existing Nano policy: keep approved grants and limits, or replace transfer policy (keep/replace)', ['keep', 'replace'], 'keep') : 'keep';
     const policy = options.advanced ? replace === 'replace' ? await policyQuestions(options, originalPolicy) : policyOf(config) : await basicPolicy(options, originalPolicy);
     if (options.advanced && !policy.grants.controllerPurposes.includes('login')
@@ -106,7 +108,7 @@ export async function prepareNanoWalletInteractive(options: NanoInteractiveSetup
   }
 
   requireEmptyTarget(directory);
-  const network = options.advanced ? await choice(options, 'Nano network (nano:mainnet/nano:dev)', ['nano:mainnet', 'nano:dev'], 'nano:mainnet') : 'nano:mainnet';
+  const network: NanoNetwork = options.earningsNetwork ?? (options.advanced ? await choice<NanoNetwork>(options, 'Nano network (nano:mainnet/nano:dev)', ['nano:mainnet', 'nano:dev'], 'nano:mainnet') : 'nano:mainnet');
   const rpcUrl = options.advanced ? validateNanoRpcUrl(await answer(options, 'Nano RPC URL', defaultNanoRpcUrl(network))) : defaultNanoRpcUrl(network);
   const selectedWorkUrl = options.advanced ? await answer(options, 'Nano work URL (optional; Enter uses the default work provider)', '') : '';
   const workUrl = selectedWorkUrl ? validateNanoRpcUrl(selectedWorkUrl) : undefined;
@@ -133,7 +135,9 @@ export async function prepareNanoWalletInteractive(options: NanoInteractiveSetup
     recovery = await inspectNanoRecoveryWallet(recoveryWalletDirectory, index);
     address = recovery.address;
   }
-  const policy = options.advanced ? await policyQuestions(options) : await basicPolicy(options);
+  const policy: Policy = options.earningsNetwork
+    ? { grants: { externalTransfers: false, controllerPurposes: [] }, limits: { maxPaymentAtomic: '0', rolling24hAtomic: '0' } }
+    : options.advanced ? await policyQuestions(options) : await basicPolicy(options);
   if (options.advanced && await yesNo(options, 'Allow headless Marketplace login proofs (terminal approvals are separate)', false)) policy.grants.controllerPurposes.push('login');
   const config = validateConfiguration({ version: 1, keySource: seedFile
     ? { type: 'native-seed', seedFile, derivationVersion: 'nano-seed-blake2b-v1' }
@@ -194,6 +198,13 @@ function assertConnection(options: NanoInteractiveSetupOptions, config: NanoWall
 }
 function planReview(options: NanoInteractiveSetupOptions, directory: string, config: NanoWalletConfiguration, mode: SetupMode, policy: Policy, originalPolicy?: Policy): string {
   const source = config.keySource;
+  if (options.earningsNetwork) {
+    return [
+      mode === 'reuse' ? 'Keep the existing Nano wallet and journal.' : 'Derive a Nano wallet from the protected recovery phrase.',
+      source.type === 'shared-recovery' ? `Recovery wallet: ${terminalText(source.recoverySource.directory)}` : `Private seed file: ${terminalText(source.seedFile)}`,
+      `RPC: ${terminalText(config.rpcUrl)}`, `Work: ${terminalText(nanoWorkDescription(config))}`,
+    ].join('\n');
+  }
   return review({ mode, directory, address: config.sourceAddress, network: config.network, rpcUrl: config.rpcUrl, workUrl: config.workUrl,
     origin: config.origin, audience: config.audience, index: config.derivationIndex, policy, ...(originalPolicy ? { originalPolicy } : {}),
     detailed: Boolean(options.advanced || options.json),

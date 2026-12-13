@@ -11,6 +11,7 @@ import { SpendLedger, type LimitsProposal, type McpAccess } from '../spending/le
 import { assertPrivatePermissionsBatch } from '../storage/private-permissions.js';
 import { inspectWalletProfile, type WalletProfile } from '../storage/profiles.js';
 import { openReadOnlyState, STATE_SCHEMA_VERSION, StateStore } from '../storage/state.js';
+import { receiveIndexes, saveReceiveGrant } from '../wallet/receive-grants.js';
 import type { AccountPool, NetworkName, SpendingPolicy, WalletAddress, WalletIdentity, WalletSettings } from '../wallet/types.js';
 
 /** Public saved state only. Recovery credentials and payment journals never enter this snapshot. */
@@ -28,6 +29,7 @@ export interface MarketplaceWalletSetupSnapshot {
   policy: SpendingPolicy;
   pool: AccountPool;
   messageSigningIndexes: number[];
+  receiveIndexes: number[];
   authorityRevision: number;
   proposal: LimitsProposal | null;
   formattedLimits: string;
@@ -63,7 +65,7 @@ function snapshot(store: StateStore, index: number): MarketplaceWalletSetupSnaps
     directory: store.directory, profile: inspectWalletProfile(store.directory), address: address.address, index,
     fingerprint: identity.fingerprint, network: `atto:${settings.network.toLowerCase() as Lowercase<NetworkName>}`,
     identity, settings, addresses, policy, access: ledger.mcpAccess(), pool: ledger.pool(),
-    messageSigningIndexes: ledger.messageSigningIndexes(), authorityRevision, proposal: ledger.proposal(),
+    messageSigningIndexes: ledger.messageSigningIndexes(), receiveIndexes: receiveIndexes(store), authorityRevision, proposal: ledger.proposal(),
     formattedLimits: formatSpendingPolicy(policy),
   };
 }
@@ -106,6 +108,27 @@ async function withExistingWallet<T>(options: { directory: string; index: number
 /** Short saved-state inspection; the wallet lock is released before terminal questions. */
 export function inspectMarketplaceWalletSetup(options: { directory: string; index: number }): Promise<MarketplaceWalletSetupSnapshot> {
   return withExistingWallet(options, async store => snapshot(store, options.index));
+}
+
+/** Terminal-only approval for one existing account, independent of payment authority. */
+export async function setMarketplaceReceiveGrant(options: {
+  directory: string; index: number; address: string; network: string; enabled: boolean; terminalConfirmed: true;
+  expected?: MarketplaceWalletSetupSnapshot;
+}, beforeSave?: () => void): Promise<void> {
+  if (options.terminalConfirmed !== true || typeof options.enabled !== 'boolean') {
+    throw new AttoError('LOCAL_APPROVAL_REQUIRED', 'Confirm the receive grant change in a local terminal.');
+  }
+  const { directory, index, address, network, enabled, expected } = options;
+  await withExistingWallet({ directory, index }, async store => {
+    const current = snapshot(store, index);
+    if (current.address !== address || current.network !== network || (expected && !isDeepStrictEqual(expected, current))) {
+      throw new AttoError('PROPOSAL_STALE', 'The reviewed wallet, network, account or access changed. Review receiving again.');
+    }
+    // Match wallet setup's lock order. Never wait for this wallet with profile SQLite locked.
+    beforeSave?.();
+    saveReceiveGrant(store, { directory: current.directory, fingerprint: current.fingerprint,
+      network: current.settings.network, index, address }, enabled);
+  });
 }
 
 /** Persist Marketplace-owned selections only while the reviewed shared wallet remains unchanged. */

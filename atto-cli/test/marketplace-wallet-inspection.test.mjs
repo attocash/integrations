@@ -12,7 +12,7 @@ const moduleUrl = path => pathToFileURL(join(cliDirectory, 'dist', path)).href;
 const { AttoApplication } = await import(moduleUrl('application/app.js'));
 const { StateStore } = await import(moduleUrl('storage/state.js'));
 const { OsSecretStore } = await import(moduleUrl('storage/secrets.js'));
-const { inspectMarketplaceWalletSetup, withUnchangedMarketplaceWalletSetup } = await import(moduleUrl('internal-marketplace.js'));
+const { inspectMarketplaceWalletSetup, setMarketplaceReceiveGrant, withUnchangedMarketplaceWalletSetup } = await import(moduleUrl('internal-marketplace.js'));
 const recoveryPhrase = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art';
 
 function terminal(t, enabled = true) {
@@ -295,4 +295,41 @@ test('saved identity and account fields reject terminal control text before retu
 
   // Then the unsafe value is never returned for display or rewritten implicitly.
   assert.deepEqual(savedRows(f.directory), before);
+});
+
+test('receive grants bind the reviewed wallet and survive legacy settings writes independently of spending', async t => {
+  const f = await fixture(t);
+  terminal(t);
+  // Release SQLite handles before the fixture's directory-removal hook runs on Windows.
+  await using cleanup = new AsyncDisposableStack();
+  const app = f.open();
+  cleanup.defer(() => app.close());
+  const before = savedRows(f.directory);
+  const expected = await inspectMarketplaceWalletSetup({ directory: f.directory, index: 1 });
+  const grant = { directory: f.directory, index: 1, address: expected.address, network: expected.network, enabled: true, terminalConfirmed: true };
+  await assert.rejects(setMarketplaceReceiveGrant({ ...grant, terminalConfirmed: false }), { code: 'LOCAL_APPROVAL_REQUIRED' });
+  await assert.rejects(setMarketplaceReceiveGrant({ ...grant, network: 'atto:local' }), { code: 'PROPOSAL_STALE' });
+  await assert.rejects(setMarketplaceReceiveGrant({ ...grant, index: 0 }), { code: 'PROPOSAL_STALE' });
+  assert.deepEqual(savedRows(f.directory), before);
+
+  await setMarketplaceReceiveGrant(grant);
+  const indexes = async () => (await app.call('wallet_status')).receiveIndexes;
+  assert.deepEqual(await indexes(), [1]);
+  assert.deepEqual(savedRows(f.directory).filter(row => row.key !== 'wallet.receiveGrants'), before);
+  await assert.rejects(setMarketplaceReceiveGrant({ ...grant, expected }), { code: 'PROPOSAL_STALE' });
+
+  // Pending limits from an older client remain approvable without erasing or restoring grants.
+  await app.approveLimitsProposal(expected.proposal.id);
+  assert.equal(app.ledger.mcpAccess(), 'read-only');
+  assert.deepEqual(await indexes(), [1]);
+  for (const [key, change] of [['settings', 'network'], ['identity', 'wallet fingerprint']]) {
+    const saved = app.store.get(key);
+    changes[change](app.store);
+    assert.deepEqual(await indexes(), []);
+    app.store.set(key, saved);
+  }
+  await setMarketplaceReceiveGrant({ ...grant, enabled: false });
+  app.store.set('spending.mcpAccess', 'spend');
+  app.store.set('spending.mcpAccess', 'read-only');
+  assert.deepEqual((await inspectMarketplaceWalletSetup(grant)).receiveIndexes, []);
 });

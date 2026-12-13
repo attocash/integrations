@@ -159,10 +159,10 @@ export function validateConfiguration(value: unknown): NanoWalletConfiguration {
         fail('WALLET_CONFIGURATION');
     return raw as NanoWalletConfiguration;
 }
-export function loadConfiguration(dataDir: string): NanoWalletConfiguration {
+export function loadConfiguration(dataDir: string, options: { readOnly?: boolean } = {}): NanoWalletConfiguration {
     privateDirectory(dataDir, false);
     const path = join(dataDir, 'wallet.json');
-    recoverPublication(path);
+    if (!options.readOnly) recoverPublication(path);
     const contents = readPrivate(path, 32768).toString('utf8');
     let config: NanoWalletConfiguration;
     try {
@@ -172,7 +172,7 @@ export function loadConfiguration(dataDir: string): NanoWalletConfiguration {
         return fail('WALLET_CONFIGURATION');
     }
     if (config.keySource.type === 'native-seed') privateDirectory(dirname(config.keySource.seedFile), false);
-    requireSharedWalletBinding(config, dataDir);
+    requireSharedWalletBinding(config, dataDir, options);
     return config;
 }
 function seedKey(seedFile:string,index:number):Uint8Array {

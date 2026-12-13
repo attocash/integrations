@@ -1,4 +1,4 @@
-import { AttoOpenBlock, AttoReceiveBlock, AttoSeed, AttoSendBlock, AttoTransaction, toAttoIndex } from '@attocash/commons-core';
+import { type AttoBlock, AttoOpenBlock, AttoReceiveBlock, AttoSeed, AttoSendBlock, AttoTransaction, toAttoIndex } from '@attocash/commons-core';
 import { parseAddress } from '../domain/address.js';
 import { amountOutput, amountRaw } from '../domain/amount.js';
 import { AttoError } from '../domain/errors.js';
@@ -18,7 +18,7 @@ export class WalletReceiver {
     address: (index: number, requireActive?: boolean) => WalletAddress;
     reader: () => NodeReader;
     seed: () => Promise<AttoSeed>;
-    requireMcpWrite: () => void;
+    requireReceive: (index: number, representative?: string, block?: AttoBlock) => void;
     requireAccountAvailable: (index: number) => void;
     work: WalletWork;
     receivingAllowed: () => boolean;
@@ -110,7 +110,7 @@ export class WalletReceiver {
     const index = request.index ?? 0;
     const operation = async () => {
       await this.context.store.withWalletLock(async () => {
-        this.context.requireMcpWrite();
+        this.context.requireReceive(index, request.representative);
         this.context.requireAccountAvailable(index);
         this.requireReceivesResolved([index], request.hash.toUpperCase());
       });
@@ -167,17 +167,24 @@ export class WalletReceiver {
       const receivable = await this.context.reader().findPendingReceivable(address.address, hash, { throwOnTimeout: true });
       if (!receivable) throw new AttoError('RECEIVABLE_NOT_PENDING', 'The payment is not pending for this address; it may already have been received.');
       if (receivable.receiverAddress.value !== address.address) throw new AttoError('WRONG_RECEIVER', 'The payment belongs to a different address.');
-      if (automatic && BigInt(receivable.amount.toString()) < BigInt(this.context.settings().minReceiveRaw)) {
-        throw new AttoError('RECEIVABLE_BELOW_MINIMUM', 'The payment is below the current automatic receiving minimum.');
-      }
+      const checkAutomatic = () => {
+        if (!automatic) return;
+        const settings = this.context.settings();
+        if (!this.context.receivingAllowed() || !settings.autoReceive) throw new AttoError('AUTO_RECEIVE_DISABLED', 'Automatic receiving is disabled.');
+        this.context.address(index, true);
+        if (BigInt(receivable.amount.toString()) < BigInt(settings.minReceiveRaw)) {
+          throw new AttoError('RECEIVABLE_BELOW_MINIMUM', 'The payment is below the current automatic receiving minimum.');
+        }
+      };
+      checkAutomatic();
       const seed = await this.context.seed();
       let wallet: Awaited<ReturnType<typeof signingWallet>>['wallet'] | undefined;
       try {
         const execution = await signingWallet(seed, index, this.context.settings(), async block => {
           await this.context.store.withWalletLock(async () => {
-            this.context.requireMcpWrite();
+            this.context.requireReceive(index, request.representative, block);
             this.context.requireAccountAvailable(index);
-            if (automatic && !this.context.settings().autoReceive) throw new AttoError('AUTO_RECEIVE_DISABLED', 'Automatic receiving is disabled.');
+            checkAutomatic();
             this.context.store.set(key, { hash, index, blockHash: block.hash.toString(),
               ...(this.context.internalMarketplaceReceiveSafety ? { sourceAddress: address.address, network: this.context.settings().network,
                 amountAtomic: receivable.amount.toString() } : {}) } satisfies ReceiveRecord);
@@ -193,7 +200,7 @@ export class WalletReceiver {
         return result;
       } catch (error) {
         if (this.context.internalMarketplaceReceiveSafety) {
-          this.context.requireMcpWrite();
+          this.context.requireReceive(index, request.representative);
           const candidate = this.context.store.get<ReceiveRecord>(key);
           if (candidate && !candidate.result) {
             const binding = this.privateReceiveBinding(candidate, index, hash);

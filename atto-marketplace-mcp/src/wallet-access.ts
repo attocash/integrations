@@ -1,5 +1,6 @@
 import {inspectMarketplaceWalletSetup,withUnchangedMarketplaceWalletSetup,marketplacePaymentsUsable} from '@attocash/cli/internal-marketplace';
 import { defaultMarketplaceHome, managedWalletEnvironment } from './wallet-home.js';
+import { earningTarget } from './earning-wallet.js';
 import { readWalletSelection, saveWalletSelection, type AttoWalletAccess } from './wallet-preferences.js';
 import { ProfileError } from './profile-store.js';
 import {ensurePrivateDirectory} from './private-directory.js';
@@ -13,13 +14,16 @@ interface AttoStatus {
   addresses: { index: number; address: string }[];
   mcpAccess: string;
   pool: { indexes: number[] };
+  receiveIndexes?: number[];
+  resetPending?: boolean;
 }
 
 function statusValue(value: unknown): AttoStatus {
   const status = value as AttoStatus;
-  if (!status?.initialized || !status.identity || typeof status.identity.fingerprint !== 'string'
+  if (!status?.initialized || status.resetPending || !status.identity || typeof status.identity.fingerprint !== 'string'
     || !status.settings || !['LIVE','BETA','DEV','LOCAL'].includes(status.settings.network)
     || !Array.isArray(status.addresses) || !Array.isArray(status.pool?.indexes)
+    || (status.receiveIndexes !== undefined && !Array.isArray(status.receiveIndexes))
     || !['read-only','spend'].includes(status.mcpAccess)) throw setupRequired();
   return status;
 }
@@ -29,23 +33,29 @@ export function selectedAttoWallet(env: NodeJS.ProcessEnv, value: unknown): {
   permissions: { externalTransfers: boolean; receive: boolean };
 } {
   const status = statusValue(value);
+  const target = earningTarget(env, 'ATTO');
   const selection = env.MARKETPLACE_MCP_HOME ? readWalletSelection(env.MARKETPLACE_MCP_HOME) : undefined;
-  const access = selection?.attoAccess;
-  if (!access || selection?.attoDirectory !== env.MARKETPLACE_MCP_ATTO_WALLET_DATA_DIR
-    || access.fingerprint !== status.identity!.fingerprint
-    || access.network !== `atto:${status.settings.network.toLowerCase()}`
-    || !status.addresses.some(account => account.index === access.index && account.address === access.address)) throw setupRequired();
-  const writable = status.mcpAccess === 'spend' && status.pool.indexes.includes(access.index);
-  const externalTransfers = writable && access.externalTransfers;
-  return { address: access.address, index: access.index, network: access.network,
-    permissions: { externalTransfers, receive: externalTransfers } };
+  const network = `atto:${status.settings.network.toLowerCase()}`;
+  const payer = selection?.attoDirectory === env.MARKETPLACE_MCP_ATTO_WALLET_DATA_DIR
+    && selection?.attoAccess?.fingerprint === status.identity!.fingerprint
+    && selection.attoAccess.network === network ? selection.attoAccess : undefined;
+  const account = target?.index !== undefined ? target : payer;
+  if (!account?.address || account.index === undefined || account.network !== network
+    || (target?.address !== undefined && target.address !== account.address)
+    || !status.addresses.some(row => row.index === account.index && row.address === account.address)) throw setupRequired();
+  const { address, index } = account;
+  const externalTransfers = payer?.address === address && payer.index === index && payer.externalTransfers
+    && status.mcpAccess === 'spend' && status.pool.indexes.includes(index);
+  const receive = externalTransfers || status.receiveIndexes?.includes(index) === true;
+  return { address, index, network, permissions: { externalTransfers, receive } };
 }
 
 /** Re-read the narrower Marketplace grant at every native admission and signing check. */
 export function assertAttoWalletWrite(env: NodeJS.ProcessEnv, status: unknown,
   operation: 'transfer.send' | 'receive'): void {
   const { permissions } = selectedAttoWallet(env, status);
-  const allowed = operation === 'transfer.send' ? permissions.externalTransfers : permissions.receive;
+  const allowed = operation === 'transfer.send'
+    ? env.MARKETPLACE_MCP_EARNING_WALLET === undefined && permissions.externalTransfers : permissions.receive;
   if (!allowed) throw new ProfileError('PERMISSION_DENIED', 'This operation requires local terminal approval for the selected Marketplace wallet.');
 }
 

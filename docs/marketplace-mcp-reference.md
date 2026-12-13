@@ -4,6 +4,57 @@ Marketplace MCP provides named agent tools through local stdio. Public participa
 
 Use `atto-marketplace-mcp setup` in a terminal for wallet/controller profile setup. Profiles pin origin, proof audience, account/agent/identity and authority mode. Reuse existing authorised credentials; do not switch to controller authority after a scoped-key denial. Browser context and deployment audience are distinct. Protect local profile/approval/journal files. Raw keys, tokens and protected proof signatures never belong in public tool output.
 
+## Earnings
+
+Use a controller profile and a Marketplace deployment with payout support.
+Version 1.5.0 keeps its ordinary wallet and controller behavior. Upgrade the
+client for these commands. On older servers, keep the existing setup. Never
+substitute a controller link for a missing payout capability.
+
+`--asset` selects the currency of the work. For a Nano payout with an ATTO
+login, use `--asset XNO`. For an ATTO payout with a Nano login, use
+`--asset ATTO`. Each asset has an independent destination. The login stays
+the same and no currency conversion takes place.
+
+```sh
+atto-marketplace-mcp earnings status --asset ATTO --profile main
+atto-marketplace-mcp earnings setup --asset ATTO --profile main
+atto-marketplace-mcp earnings setup --asset ATTO --profile main --replace
+atto-marketplace-mcp earnings clear --asset ATTO --profile main
+atto-marketplace-mcp earnings revoke --asset ATTO --profile main
+```
+
+- Add `--home` for a custom profile store. Choose an existing wallet with `--wallet-dir /absolute/path` and optionally `--index N` for ATTO. New ATTO wallets start on LIVE. For another network supply an existing configured wallet.
+- Review the account, old and new addresses, network, grants and exact proof messages before typing `APPROVE`. A changed destination requires one controller proof and one destination proof. An unchanged destination skips both. Protected storage and recovery backups have their own prompts.
+- After an interrupted setup, repeat the same command. Check the current destination before choosing a replacement. A signed pending change for a different address must be reconciled or expire. A saved local receive grant can survive a failed server change.
+- Clearing needs only the controller. Check the resulting oldest eligible active controller or absence of a destination. Revocation affects the native grant across local profiles sharing that wallet. Use `--address` to revoke a previous grant. Revoking preserves the payout choice and existing rights from transfer access.
+- Shop and Services still need an eligible fee payer in the asset. Unused fees go back to that payer. A voluntary refund needs separate spending approval from the original recipient.
+- With a delegated key, request `earnings:read` explicitly. A terminal operator can use `earnings setup --wallet-dir /absolute/path` on that profile to select a matching existing wallet. Only a controller can change the destination. Existing keys retain their original scopes.
+
+`marketplace_earning_status` reads the route for future work. Supply one
+optional `work` object to check the original recipient and payment separately.
+
+| Work fields | Additional delegated scope |
+| --- | --- |
+| `taskId`, `milestoneId` | `submissions:read` |
+| `purchaseId` | `purchases:read` |
+| `serviceRequestId`, `position` (starts at 1) | `services:read` |
+
+`READY` means the matching local account allows receiving. A running
+background receiver is reported separately and cannot prove connectivity or
+key availability. Its optional command covers all active ATTO addresses in
+that wallet, observes the automatic minimum and needs restarting after reboot.
+Status never starts a receiver.
+
+`VERIFIED` proves a native SEND. Pass the original `recipientAddress` as
+`earningAddress` to `wallet_receivables` and `wallet_receive` for a separate
+wallet, using the same network and SEND hash on retries. Omitting the address
+keeps the ordinary selection. Only `receipt.state=CREDITED` confirms the
+matching OPEN or RECEIVE. `PENDING_RECEIPT` means the SEND is still receivable.
+`UNKNOWN` means evidence is incomplete, including older external ATTO receives
+outside the last 100 blocks or Nano nodes without receipt evidence. Check
+the current confirmed balance separately. A credit grants no spending rights.
+
 ## Terminal setup and output
 
 The operator reviews the exact pending login and can explicitly authorize the agent to enter that confirmation. For an unattended deployment using an existing dedicated Atto wallet, see [preauthorizing Login only](../atto-marketplace-mcp/README.md#preauthorize-login-only-for-a-dedicated-atto-wallet). That grant covers one pinned profile's login or reauthentication.
@@ -47,7 +98,8 @@ For typed controller approval, `--json` also displays the complete validated typ
 | marketplace_task_milestone_refund | Worker creates a full direct refund payment requirement for a milestone with verified payment in PAID or PAID_UNFULFILLED. Requires payments:write and worker ownership. |
 | wallet_status / wallet_balance | Selected local native identity/grants and confirmed native balance |
 | wallet_transfer / wallet_transfer_status | Explicit native external transfer with exact request/journal recovery |
-| wallet_receivables / wallet_receive | Explicit local receiving with independently rechecked native facts |
+| marketplace_earning_status | Future destination, local permissions and optional committed payment and receipt |
+| wallet_receivables / wallet_receive | Optional `earningAddress` selects a reviewed recipient. Native facts are rechecked before receiving. |
 
 If the selected Nano wallet's `wallet.json` is missing or invalid, `wallet_status` and `wallet_balance` return `WALLET_SETUP_REQUIRED`. In the same situation, `wallet_transfer_status` returns `LOCAL_SIGNER` before it can read the transfer journal, leaving the transfer outcome unknown. To recover the transfer, restore the original wallet configuration, preserve the existing journal, and retry `wallet_transfer_status` with the original `requestId`.
 

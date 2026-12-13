@@ -76,14 +76,18 @@ function validateMessageSigningIndexes(indexes: number[]): void {
   }
 }
 
+export function readSpendingPolicy(store: Pick<StateStore, 'get'>): SpendingPolicy {
+  const policy = store.get<SpendingPolicy>(POLICY_KEY) ?? { perRequest: null, rolling: [] };
+  validateSpendingPolicy(policy);
+  return policy;
+}
+
 /** Owns persisted spending policy, MCP access, account pool, message-signing grants, and proposals. */
 export class SpendingAuthority {
   constructor(private readonly store: StateStore) {}
 
   policy(): SpendingPolicy {
-    const policy = this.store.get<SpendingPolicy>(POLICY_KEY) ?? { perRequest: null, rolling: [] };
-    validateSpendingPolicy(policy);
-    return policy;
+    return readSpendingPolicy(this.store);
   }
 
   setPolicy(policy: SpendingPolicy): void {

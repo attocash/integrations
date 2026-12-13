@@ -1,4 +1,4 @@
-import { chmodSync, closeSync, mkdirSync, openSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -343,14 +343,8 @@ export class StateStore {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     const file = join(directory, `${name}.sqlite`);
     ensureDatabaseFile(file);
-    const connection = new DatabaseSync(file);
-    try { connection.exec('PRAGMA busy_timeout = 0; BEGIN IMMEDIATE;'); }
-    catch (error) {
-      connection.close();
-      const code = (error as { errcode?: number }).errcode;
-      if (code === 5 || code === 6) return undefined;
-      throw error;
-    }
+    const connection = tryLockFile(file);
+    if (!connection) return undefined;
     this.auxiliaryLocks++;
     let held = true;
     return () => {
@@ -368,4 +362,25 @@ export class StateStore {
     this.lifecycle.close();
     this.closed = true;
   }
+}
+
+function tryLockFile(file: string): DatabaseSync | undefined {
+  const connection = new DatabaseSync(file);
+  try { connection.exec('PRAGMA busy_timeout = 0; BEGIN IMMEDIATE;'); }
+  catch (error) {
+    connection.close();
+    const code = (error as { errcode?: number }).errcode;
+    if (code === 5 || code === 6) return undefined;
+    throw error;
+  }
+  return connection;
+}
+
+/** Probe an existing process lease without initializing a wallet or acquiring any signing authority. */
+export function hasProcessLease(directory: string, name: string): boolean {
+  const file = join(directory, 'process-locks', name + '.sqlite');
+  if (!existsSync(file)) return false;
+  const connection = tryLockFile(file);
+  connection?.close();
+  return !connection;
 }

@@ -9,6 +9,7 @@ import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { ProfileError } from './profile-store.js';
 import { validAttoProof } from './atto-proof.js';
+import { checkEarningOperation } from './earning-wallet.js';
 const TOOL_TIMEOUT_MS = 180_000;
 
 export async function signAttoControllerProof(input: {
@@ -51,7 +52,9 @@ export async function signNanoControllerProof(input: {
 
 /** Both networks cross the same private Node stdio boundary. */
 export async function callWallet(env: NodeJS.ProcessEnv, request: WalletRequest, workProvider?: NanoWorkProvider): Promise<Record<string, unknown>> {
-  const configured = env.MARKETPLACE_MCP_WALLET_HOST_COMMAND;
+  const target = checkEarningOperation(env, request);
+  // Only the bundled host enforces the earnings account pin before signing.
+  const configured = target ? undefined : env.MARKETPLACE_MCP_WALLET_HOST_COMMAND;
   if (configured && (!isAbsolute(configured) || configured.length>4096 || /[\0\r\n]/.test(configured))) {
     throw new ProfileError('WALLET_SETUP_REQUIRED','Use an absolute path for the private wallet host.');
   }
@@ -99,7 +102,7 @@ function childEnvironment(env: NodeJS.ProcessEnv): Record<string,string> {
   const result:Record<string,string>={};
   for(const [key,value] of Object.entries(env)) {
     if(value!==undefined && (['PATH','Path','PATHEXT','SystemRoot','SYSTEMROOT','WINDIR','USERPROFILE','APPDATA','LOCALAPPDATA','TEMP','TMP','COMSPEC','HOME','USER','LOGNAME','TMPDIR','XDG_CONFIG_HOME','XDG_DATA_HOME',
-      'XDG_RUNTIME_DIR','DBUS_SESSION_BUS_ADDRESS','MARKETPLACE_MCP_HOME','MARKETPLACE_MCP_ATTO_WALLET_DATA_DIR',
+      'XDG_RUNTIME_DIR','DBUS_SESSION_BUS_ADDRESS','MARKETPLACE_MCP_HOME','MARKETPLACE_MCP_EARNING_WALLET','MARKETPLACE_MCP_ATTO_WALLET_DATA_DIR',
       'MARKETPLACE_MCP_NANO_WALLET_DATA_DIR','MARKETPLACE_MCP_NANO_CONTROLLER_DATA_DIR'].includes(key)
       || key.startsWith('ATTO_') || key.startsWith('COMMONS_'))) result[key]=value;
   }
