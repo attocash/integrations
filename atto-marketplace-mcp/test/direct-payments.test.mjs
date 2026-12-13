@@ -69,6 +69,41 @@ for(const kind of ['admitted','attempted','manual'])test(`an existing ${kind} pa
   // Then recovery retains the canonical pending operation and no signing authority is exercised.
   assert.deepEqual(operations,['identity.list','payment.status']);assert.equal(result.recovery,path);
 });
+for (const retained of [false, true]) test(`invalid ${retained ? 'retained' : 'fresh'} x402 offer reports a payment protocol error before preparation or submission`, async () => {
+  const {safeError} = await import(pathToFileURL(join(packageDirectory,'dist/tools/common.js')).href);
+  const p = {...fixture('ATTO'), amountAtomic:'40'}, terms = relayTerms(p);
+  const raw = decodePaymentHeader(offer(terms));
+  // Lowercase was valid in older versions. A retained offer may use it, but its terms must still match.
+  raw.accepts[0].asset = 'atto';
+  if (retained) raw.accepts[0].payTo = 'different-recipient';
+  const paymentRequired = Buffer.from(JSON.stringify(raw)).toString('base64');
+  const saved = retained ? {requestId:id, origin:profile.origin, audience:profile.audience, terms,
+    state:'SIGNED', hash:'d'.repeat(64), paymentRequired, paymentSignature:'saved-signature'} : {state:'NOT_FOUND'};
+  const operations = [], posts = [];
+  const native = {async callWallet(_env, call) {
+    operations.push(call.operation);
+    if (call.operation === 'identity.list') return {address:p.senderAddress, network:p.network, index:0};
+    assert.equal(call.operation, 'payment.status');
+    return saved;
+  }};
+  const api = {async request(_path, options) {
+    if (!options) return {json:p};
+    posts.push(options.headers['PAYMENT-SIGNATURE']);
+    return {status:402, headers:new Headers({'PAYMENT-REQUIRED':paymentRequired})};
+  }};
+  await assert.rejects(payRequirement({api,profile,env:{},paymentId:id},native), error => {
+    const result = safeError(error);
+    assert.equal(result.code, 'PAYMENT_PROTOCOL');
+    assert.match(result.message, retained ? /saved x402 offer/i : /fresh x402 offer/i);
+    assert.match(result.message, /marketplace_payment_get/);
+    assert.doesNotMatch(JSON.stringify(result), /different-recipient|saved-signature/);
+    assert.ok(!JSON.stringify(result).includes(paymentRequired));
+    return true;
+  });
+  assert.deepEqual(operations, ['identity.list','payment.status']);
+  assert.deepEqual(posts, retained ? [] : [undefined]);
+});
+
 test('an unused wallet reservation negotiates before signing under the original requirement',async()=>{
   // Given a crash left no native candidate or signed header in the wallet's original reservation.
   const p={...fixture('XNO'),nativeRelaySupported:true};

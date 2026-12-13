@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { errorResult } from '@attocash/cli/core';
 import { parseRelayOffer, decodePaymentHeader, validateRetainedRelayPayload, type DurableRelayRequest, type RelayTerms } from '@attocash/cli/internal-marketplace';
 import { z } from 'zod';
 import { MarketplaceApiClient, MarketplaceApiError, type ApiResponse } from './marketplace-api.js';
@@ -145,7 +146,16 @@ export async function payRequirement(input:PayInput,native={callWallet}) {
     paymentRequired = header;
   }
   const request = { ...binding, paymentRequired };
-  const offer = parseRelayOffer(request, hasCandidate);
+  let offer: ReturnType<typeof parseRelayOffer>;
+  try {
+    offer = parseRelayOffer(request, hasCandidate);
+  } catch (error) {
+    if (errorResult(error).code !== 'PAYMENT_PROTOCOL') throw error;
+    // Keep the offer and parser details private, especially during signed recovery.
+    invalid(hasCandidate
+      ? 'The saved x402 offer failed validation. Keep the original signed transaction and check the same payment ID with marketplace_payment_get. Do not prepare a replacement.'
+      : 'The fresh x402 offer failed validation. Check the original terms with marketplace_payment_get and the case-sensitive asset (ATTO or XNO). Do not edit the offer.');
+  }
   if ((!hasCandidate || saved.paymentSignature === null) && saved.state !== 'failed' && saved.state !== 'COMPETING') {
     const originalHash = saved.hash;
     saved = await native.callWallet(env, { asset: p.asset, operation: 'payment.prepare', input: request }, input.nanoWork);
