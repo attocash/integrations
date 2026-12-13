@@ -75,6 +75,9 @@ test('Given bounded receivable observations, when scanning either asset, then so
   const attoResult=normalizeWalletResult(atto,'receivable.list',{items:[attoRow],timedOut:true},{limit:2});
   const nanoResult=normalizeWalletResult(nano,'receivable.list',{address:nano.address,index:7,network:nano.network,
     receivables:[{hash:sendHash,source:nanoAddress(2),amountAtomic:amount}]},{limit:1});
+  const idle=normalizeWalletResult(atto,'receivable.list',{items:[],timedOut:true},{limit:2});
+  assert.deepEqual(idle.items,[]);
+  assert.equal(idle.incomplete,true);
   assert.equal(attoResult.incomplete,true);
   assert.equal(nanoResult.incomplete,true);
   assert.deepEqual(attoResult.items,[{hash:sendHash.toUpperCase(),sourceAddress:attoAddress(34),amountAtomic:amount}]);
