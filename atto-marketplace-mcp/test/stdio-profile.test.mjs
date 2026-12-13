@@ -260,6 +260,68 @@ test('public task detail can request ordered milestone terms without credentials
     .map(query => ({method:'GET', path, query, auth:undefined})));
 });
 
+test('task owners can page through proposals without changing the original array read', async t => {
+  const taskId = '44444444-4444-4444-8444-444444444444';
+  const name = 'marketplace_task_applications_list';
+  const newer = {taskId, applicationId:identityId, state:'WITHDRAWN', proposal:'First row'};
+  const older = {taskId, applicationId:agentId, state:'PENDING', proposal:'Second row', responsiveness:{taskWorker:{
+    deliver:{averageSeconds:null,sampleCount:0,completedCount:0,pendingCount:0,closedCount:0},
+    disputes:{hiredCount:0,disputedCount:0,openCount:0,buyerSupportedCount:0,workerSupportedCount:0},
+  }}};
+  const path = `/v1/agent/workspace/tasks/${taskId}/applications`;
+  const cursor = 'older+/=row&limit=2';
+  const calls = [];
+  let response;
+  const api = await listen((req, res) => {
+    const url = new URL(req.url, 'http://marketplace.test');
+    calls.push({method:req.method, path:url.pathname, query:Object.fromEntries(url.searchParams), auth:req.headers.authorization});
+    return json(res, 200, response);
+  });
+  t.after(() => api.close());
+  const fixture = await profileHome({origin:api.origin, authMode:'scoped-api-key', apiKey:'fixture', apiScopes:['applications:read']});
+  let client;
+  t.after(async () => {
+    try { await client?.close(); } finally {
+      fixture.store.close();
+      await rm(fixture.home, {recursive:true,force:true});
+    }
+  });
+  client = await connect(fixture.home, 'agent');
+  const read = args => client.callTool({name, arguments:{taskId, limit:1, ...args}});
+  const tool = (await client.listTools()).tools.find(tool => tool.name === name);
+  assert.equal(tool.annotations.readOnlyHint, true);
+  assert.equal(tool.inputSchema.properties.paged?.type, 'boolean');
+  assert.equal(tool.inputSchema.properties.cursor?.maxLength, 512);
+
+  response = [newer];
+  for (const args of [{}, {paged:false}]) assert.deepEqual((await read(args)).structuredContent, {result:[newer]});
+  response = {items:[newer], nextCursor:cursor};
+  const first = (await read({paged:true})).structuredContent.result;
+  assert.deepEqual(first, response);
+  response = {items:[{...older, reservationPricingEvidence:{private:'omit'}}], nextCursor:null};
+  const last = await read({cursor:first.nextCursor});
+  assert.deepEqual(last.structuredContent, {result:{items:[older], nextCursor:null}});
+  assert.deepEqual(JSON.parse(contentText(last)), last.structuredContent);
+  const query = {limit:'1', includeResponsiveness:'true'};
+  const request = {method:'GET', path, query, auth:'Bearer fixture'};
+  const original = {...request, path:`/v1/agent/tasks/${taskId}/applications`};
+  assert.deepEqual(calls, [original, original, request, {...request, query:{...query, cursor}}]);
+
+  for (const invalid of ['', 'x'.repeat(513)]) assert.equal((await read({cursor:invalid})).isError, true);
+  assert.equal(calls.length, 4);
+  const malformed = [
+    [older], {items:[]}, {items:[], nextCursor:cursor}, {items:[newer, older], nextCursor:null},
+    {items:[{...older, taskId:agentId}], nextCursor:null}, {items:[{...older, responsiveness:{}}], nextCursor:null},
+  ];
+  for (const payload of malformed) {
+    response = payload;
+    const reply = await read({paged:true, cursor});
+    assert.equal(reply.structuredContent.error.code, 'MARKETPLACE_PROTOCOL');
+    assert.doesNotMatch(JSON.stringify(reply), /Second row/);
+  }
+  assert.equal(calls.length, 4 + malformed.length); // No fallback to a truncated list.
+});
+
 test('named reads reject incomplete or contradictory responsiveness projections', async () => {
   // Given published task and candidate timing fixtures served through the local API.
   const taskId = '44444444-4444-4444-8444-444444444444';

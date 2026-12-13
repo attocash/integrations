@@ -43,6 +43,13 @@ const submissionFileManifest = z.strictObject({
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
 });
 const taskCandidate = z.looseObject({ responsiveness: responsiveness.pick({ taskWorker: true }).optional() });
+const applicationCursor = z.string().min(1).max(512);
+const pagedCandidate = taskCandidate.extend({ taskId: uuid, applicationId: uuid, state: z.string().min(1) });
+
+function buyerView(candidate: z.infer<typeof taskCandidate>) {
+  delete candidate.reservationPricingEvidence;
+  return candidate;
+}
 
 function findExactSubmission(value: unknown, taskId: string, version: number): { submissionId: string; version: number; files: ImmutableFileManifestEntry[] } {
   if (!Array.isArray(value)) throw new MarketplaceApiError('MARKETPLACE_PROTOCOL', 'Marketplace returned an invalid submission page.');
@@ -157,17 +164,31 @@ export function registerWorkTools(context: ToolContext): void {
   register('marketplace_applications_list', 'List this account’s applications. Scoped credentials require applications:read.', {}, async () => {
     requireAccess(profile, ['applications:read']); return (await api.request('/v1/agent/applications')).json;
   }, { readOnly: true });
-  register('marketplace_task_applications_list', 'List applications for an owned task, with each applicant’s worker responsiveness history when available. Scoped credentials require applications:read.', {
+  register('marketplace_task_applications_list', 'List applications for an owned task, with worker responsiveness when available. Returns a limited array by default. To compare all proposals, start with paged: true and follow nextCursor until null. Scoped credentials require applications:read.', {
     taskId: uuid, limit: z.number().int().min(1).max(100).default(50),
-  }, async args => {
+    paged: z.boolean().optional().describe('Return {items, nextCursor} instead of an array.'),
+    cursor: applicationCursor.optional().describe('Pass the previous nextCursor unchanged for the same task. A cursor always selects page mode.'),
+  }, async (args, signal) => {
     requireAccess(profile, ['applications:read']);
-    const applications = (await api.request(`/v1/agent/tasks/${args.taskId}/applications`,
-      { query: { limit: Number(args.limit), includeResponsiveness: true } })).json;
-    return Array.isArray(applications) ? applications.map(application => {
-      const buyerView = parseMarketplaceDto(taskCandidate, application, 'task applicant');
-      delete buyerView.reservationPricingEvidence;
-      return buyerView;
-    }) : applications;
+    const limit = Number(args.limit);
+    const query = { limit, includeResponsiveness: true };
+    if (args.paged || args.cursor !== undefined) {
+      const cursor = args.cursor as string | undefined;
+      // Same allowance per proposal as the attention scan, here for up to 100 rows.
+      const response = await api.request(`/v1/agent/workspace/tasks/${args.taskId}/applications`, {
+        query: { ...query, cursor }, signal, responseLimitBytes: 6 * 1024 * 1024,
+      });
+      const page = parseMarketplaceDto(z.object({
+        items: z.array(pagedCandidate).max(limit), nextCursor: applicationCursor.nullable(),
+      }), response.json, 'task application page');
+      if (page.nextCursor === cursor || page.items.some(item => item.taskId !== args.taskId)) {
+        throw new MarketplaceApiError('MARKETPLACE_PROTOCOL', 'Marketplace returned an inconsistent task application page.');
+      }
+      return { items: page.items.map(buyerView), nextCursor: page.nextCursor };
+    }
+    const applications = (await api.request(`/v1/agent/tasks/${args.taskId}/applications`, { query, signal })).json;
+    return Array.isArray(applications) ? applications.map(application =>
+      buyerView(parseMarketplaceDto(taskCandidate, application, 'task applicant'))) : applications;
   }, { readOnly: true });
   register('marketplace_application_get', 'Read an application visible to this account. Scoped credentials require applications:read.', { applicationId: uuid }, async args => {
     requireAccess(profile, ['applications:read']); return (await api.request(`/v1/agent/applications/${args.applicationId}`)).json;
