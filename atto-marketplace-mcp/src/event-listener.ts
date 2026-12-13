@@ -90,6 +90,19 @@ function retryableHttpStatus(status: number | undefined): boolean {
   return status === 408 || status === 429 || (status !== undefined && status >= 500);
 }
 
+function streamRetryAfterMs(response: Response): number {
+  if (response.status !== 429 && response.status !== 503) return 0;
+  const value = response.headers.get('retry-after')?.trim();
+  if (!value) return 0;
+  if (/^\d+$/.test(value)) {
+    const ms = Number(value) * 1_000;
+    return Number.isSafeInteger(ms) ? ms : 0;
+  }
+  // Require a wire-format UTC date: Date.parse alone accepts e.g. '-2099' as a year.
+  const at = Date.parse(value);
+  return Number.isFinite(at) && new Date(at).toUTCString() === value ? Math.max(0, at - Date.now()) : 0;
+}
+
 async function consume(subscription: Subscription, checkpoint: EventCheckpoint, api: MarketplaceApiClient,
   deliver: (event: AccountEvent) => Promise<boolean>, configurationCurrent: () => boolean, stopped: AbortSignal): Promise<void> {
   let backoffMs = 1_000;
@@ -100,6 +113,7 @@ async function consume(subscription: Subscription, checkpoint: EventCheckpoint, 
     let rotate: NodeJS.Timeout | undefined;
     let rotating = false;
     let handlingEvent = false;
+    let retryAfterMs = 0;
     const started = Date.now();
     try {
       const response = await api.openEventStream(subscription, checkpoint.cursor, signal);
@@ -109,6 +123,7 @@ async function consume(subscription: Subscription, checkpoint: EventCheckpoint, 
         return;
       }
       if (response.status !== 200) {
+        retryAfterMs = streamRetryAfterMs(response);
         await response.body?.cancel();
         const message = `Marketplace event subscription returned HTTP ${response.status}.`;
         if (retryableHttpStatus(response.status)) throw new RetryListener(message);
@@ -143,15 +158,21 @@ async function consume(subscription: Subscription, checkpoint: EventCheckpoint, 
       if (!(error instanceof RetryListener)
         && !(error instanceof MarketplaceApiError && error.code === 'MARKETPLACE_UNAVAILABLE')
         && !(error instanceof ProfileError && error.code === 'REFRESH_BUSY')) throw error;
-      process.stderr.write(`${error.message} Reconnecting from the last acknowledged cursor.\n`);
+      process.stderr.write(`${error.message} Reconnecting from the last acknowledged cursor in ${Math.max(backoffMs, retryAfterMs)} ms.\n`);
     } finally {
       clearTimeout(connectTimeout);
       clearTimeout(rotate);
       connection.abort();
       checkpoint.flush();
     }
-    try { await delay(backoffMs, undefined, {signal: stopped}); }
-    catch (error) { if (!stopped.aborted) throw error; }
+    // A server-directed wait applies only to this retry. Node turns oversized timers into 1 ms.
+    let remaining = Math.max(backoffMs, retryAfterMs);
+    while (remaining > 0) {
+      const chunk = Math.min(remaining, 2_147_483_647);
+      try { await delay(chunk, undefined, {signal: stopped}); }
+      catch (error) { if (stopped.aborted) return; throw error; }
+      remaining -= chunk;
+    }
     backoffMs = Math.min(backoffMs * 2, 30_000);
   }
 }

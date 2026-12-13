@@ -28,6 +28,7 @@ export interface RequestOptions {
   query?: Record<string, string | number | boolean | undefined>;
   auth?: 'required' | 'none' | 'live-controller' | 'controller-session';
   signal?: AbortSignal;
+  timeoutMs?: number;
   requiredBrowserGrant?: string;
   allowStatus?: number[];
   responseLimitBytes?: number | undefined;
@@ -50,7 +51,7 @@ export class MarketplaceApiClient {
   constructor(private readonly profiles: MarketplaceProfileStore, private readonly profileId: string) {}
 
   async request(path: string, options: RequestOptions = {}): Promise<ApiResponse> {
-    const response = await this.fetchResponse(this.profiles.getProfile(this.profileId), path, options, REQUEST_TIMEOUT_MS);
+    const response = await this.fetchResponse(this.profiles.getProfile(this.profileId), path, options);
     if (response.status === 202 && !options.allowStatus?.includes(202)) throw new MarketplaceApiError('MARKETPLACE_PROTOCOL', 'Unexpected asynchronous response. Preserve the original request ID and retry its exact request.');
     return response;
   }
@@ -61,7 +62,7 @@ export class MarketplaceApiClient {
       throw new MarketplaceApiError('MARKETPLACE_ORIGIN', 'Nano work requires the live Marketplace profile.');
     }
     const response = await this.fetchResponse(profile, NANO_WORK_PATH,
-      {method:'POST', body:{hash, difficulty}, allowStatus:[200]}, 90_000);
+      {method:'POST', body:{hash, difficulty}, allowStatus:[200], timeoutMs:90_000});
     const result = nanoWorkResult.safeParse(response.json);
     if (!result.success) throw new MarketplaceApiError('NANO_WORK_INVALID', 'Marketplace returned an invalid work nonce. ' + retryNanoWork);
     return result.data.work;
@@ -132,8 +133,7 @@ export class MarketplaceApiClient {
     return response;
   }
 
-  private async fetchResponse(profile: MarketplaceProfile, path: string, options: RequestOptions,
-    timeoutMs: number): Promise<ApiResponse> {
+  private async fetchResponse(profile: MarketplaceProfile, path: string, options: RequestOptions): Promise<ApiResponse> {
     if (options.auth === 'live-controller') requireLiveController(profile);
     if (options.auth === 'controller-session') requireSession(profile);
     const url = new URL(apiUrl(profile.origin, path));
@@ -153,7 +153,7 @@ export class MarketplaceApiClient {
 
     let response: Response;
     try {
-      const timeout = AbortSignal.timeout(Math.max(1, timeoutMs));
+      const timeout = AbortSignal.timeout(options.timeoutMs ?? REQUEST_TIMEOUT_MS);
       response = await fetch(url, {
         method: options.method ?? 'GET',
         headers,
@@ -199,6 +199,10 @@ export class MarketplaceApiClient {
       if (signerError) throw signerError;
       const productError = productApiError(response.status, json);
       if (productError) throw productError;
+      if (response.status === 503) {
+        const preparationError = paymentPreparationError(json, response.headers.get('retry-after'));
+        if (preparationError) throw preparationError;
+      }
       if (response.status === 401 || response.status === 403) {
         throw new MarketplaceApiError('AUTHORIZATION_DENIED', `Marketplace denied this operation (HTTP ${response.status}). This profile will not switch credentials or gain authority automatically.`, response.status);
       }
@@ -336,6 +340,21 @@ function productApiError(status: number, value: unknown): MarketplaceApiError | 
       status, { serverCode: code });
   }
   return undefined;
+}
+
+function paymentPreparationError(value: unknown, retryAfter: string | null): MarketplaceApiError | undefined {
+  const response = objectRecord(value);
+  const code = response?.error;
+  if (code !== 'payment_preparation_timeout' && code !== 'payment_preparation_unavailable') return undefined;
+  const asset = objectRecord(response?.details)?.asset;
+  if (asset !== 'ATTO' && asset !== 'XNO') return undefined;
+
+  const service = asset === 'XNO' ? 'The Nano RPC' : 'The ATTO node';
+  const failure = code === 'payment_preparation_timeout' ? 'timed out' : 'is temporarily unavailable';
+  const wait = retryAfter && /^[1-9][0-9]{0,3}$/.test(retryAfter) ? `Wait ${retryAfter} seconds` : 'Wait briefly';
+  return new MarketplaceApiError(code.toUpperCase(),
+    `${service} ${failure} during payment preparation. ${wait}, then retry with the same requestId and unchanged arguments.`,
+    503, { serverCode: code, asset, recovery: { action: 'retry', reuseRequestId: true } });
 }
 
 function isTaskPublishPath(pathname: string): boolean {

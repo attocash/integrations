@@ -303,7 +303,11 @@ export function registerWorkTools(context: ToolContext): void {
     requireSession(profile);
     const body = { expectedEngagementVersion: args.expectedEngagementVersion, submissionId: args.submissionId };
     return mutate(profiles, profile, 'work-accept', String(args.taskId), String(args.requestId), body,
-      () => api.request(`/v1/agent/tasks/${args.taskId}/accept`, { method: 'POST', body, headers: { 'Idempotency-Key': String(args.requestId) } }));
+      () => api.request(`/v1/agent/tasks/${args.taskId}/accept`, {
+        method: 'POST', body, headers: { 'Idempotency-Key': String(args.requestId) },
+        // Allow three sequential 15-second Nano RPC reads and time to return the API response.
+        timeoutMs: 50_000,
+      }));
   }, { destructive: true });
   register('marketplace_receipt_get', 'Export the exact immutable signed work receipt for a completed participant task, including its public verification signature.', { taskId: uuid }, async args => {
     requireAccess(profile, ['activity:read']);
