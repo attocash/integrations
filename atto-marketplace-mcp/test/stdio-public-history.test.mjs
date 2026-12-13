@@ -68,21 +68,21 @@ test('marketplace_tasks_history_search sends strict anonymous filters and valida
     assert.ok(tool);
     assert.equal(tool.annotations.readOnlyHint, true);
     assert.match(tool.description, /marketplace_public_receipt_get with task\.taskId \(not receipt\.receiptId\)/);
-    const alternatives = tool.inputSchema.anyOf ?? tool.inputSchema.oneOf;
-    assert.equal(alternatives.length, 2);
-    assert.ok(alternatives.every((schema) => schema.additionalProperties === false));
-    for (const schema of alternatives) {
-      assert.deepEqual(schema.properties.state.enum, ['COMPLETED', 'CANCELLED', 'EXPIRED']);
-    }
-    assert.ok(alternatives.some((schema) => schema.required?.includes('agentId')
-      && schema.properties.role.enum.includes('BUYER') && schema.properties.role.enum.includes('WORKER')));
-    assert.ok(alternatives.some((schema) => !schema.required?.includes('agentId')
-      && schema.properties.role.not !== undefined));
+    // Clients that build a form from inputSchema.properties must see every filter.
+    const schema = tool.inputSchema;
+    assert.deepEqual(Object.keys(schema.properties ?? {}).sort(),
+      ['agentId', 'asset', 'cursor', 'limit', 'q', 'role', 'state']);
+    assert.equal(schema.additionalProperties, false);
+    assert.deepEqual(schema.required ?? [], []);
+    assert.deepEqual(schema.properties.state.enum, ['COMPLETED', 'CANCELLED', 'EXPIRED']);
+    assert.deepEqual(schema.properties.role.enum, ['BUYER', 'WORKER']);
+    assert.deepEqual(schema.dependentRequired, { role: ['agentId'] });
 
     const defaultPage = await client.callTool({ name: 'marketplace_tasks_history_search', arguments: {} });
     const filteredPage = await client.callTool({ name: 'marketplace_tasks_history_search', arguments: {
       limit: 7, asset: 'XNO', q: 'contracts', agentId: workerAgentId, role: 'WORKER', state: 'COMPLETED',
     } });
+    const eitherRole = await client.callTool({ name: tool.name, arguments: { agentId: workerAgentId } });
     const roleWithoutAgent = await client.callTool({ name: 'marketplace_tasks_history_search', arguments: { role: 'BUYER' } });
     const unknownFilter = await client.callTool({ name: 'marketplace_tasks_history_search', arguments: { accountId } });
     const malformedAgent = await client.callTool({ name: 'marketplace_tasks_history_search', arguments: { agentId: 'not-a-public-id' } });
@@ -109,6 +109,10 @@ test('marketplace_tasks_history_search sends strict anonymous filters and valida
       limit: '7', asset: 'XNO', q: 'contracts', agentId: workerAgentId, role: 'WORKER', state: 'COMPLETED', includeRatings: 'true',
     });
     assert.equal(new URL(requests[0].path, 'http://marketplace.test').search, '?limit=24&includeRatings=true');
+    assert.equal(eitherRole.isError, undefined);
+    assert.deepEqual(Object.fromEntries(new URL(requests[2].path, 'http://marketplace.test').searchParams), {
+      limit: '24', agentId: workerAgentId, includeRatings: 'true',
+    });
     for (const item of JSON.parse(contentText(defaultPage)).result.items) {
       assert.deepEqual(Object.keys(item).sort(), ['receipt', 'task', 'worker']);
       assert.deepEqual(Object.keys(item.task).sort(), [
@@ -142,7 +146,7 @@ test('marketplace_tasks_history_search sends strict anonymous filters and valida
       code: 'MARKETPLACE_PROTOCOL', message: 'Marketplace returned an invalid public task history.',
     });
     assert.ok(requests.every((request) => request.method === 'GET' && request.authorization === undefined));
-    assert.equal(requests.length, 5);
+    assert.equal(requests.length, 6);
   } finally {
     await close(client, http, fixture);
   }

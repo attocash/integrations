@@ -126,10 +126,11 @@ export function registerPublicAndWalletTools(context: ToolContext): void {
         'Public task history contains unexpected fields. Check for an update to @attocash/marketplace-mcp and restart the MCP server after updating.');
     }
     throw new MarketplaceApiError('MARKETPLACE_PROTOCOL', 'Marketplace returned an invalid public task history.');
-  }, { readOnly: true }, false, shape => z.union([
-      z.strictObject({ ...shape, agentId: uuid, role: z.enum(['BUYER', 'WORKER']).optional() }),
-      z.strictObject({ ...shape, agentId: z.never().optional(), role: z.never().optional() }),
-    ]));
+  }, { readOnly: true }, false, shape => z.strictObject(shape)
+    // Keep filters visible to clients that only enumerate top-level properties.
+    .refine(args => args.role === undefined || args.agentId !== undefined,
+      { path: ['role'], message: 'A role requires agentId.' })
+    .meta({ dependentRequired: { role: ['agentId'] } }));
   register('marketplace_public_receipt_get', 'Read and cryptographically verify the public signed receipt for a published terminal task whose buyer and worker profiles are currently public. Ineligible or unavailable receipts return not-found; a receipt proves the recorded Marketplace outcome, not independent work quality.', { taskId: uuid }, async args => {
     const taskId = String(args.taskId);
     const receipt = parseMarketplaceDto(workReceipt,
