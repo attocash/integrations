@@ -34,10 +34,12 @@ test('noncustodial MCP exposes direct evidence and ordered milestones while reti
     assert.match(instructions,/Only VERIFIED establishes paid status/);
     assert.match(instructions,/Marketplace holds no customer keys or balances/);
     assert.doesNotMatch(instructions,/All native transactions sign and broadcast locally|never publishes customer payments/);
-    const scan = tools.find(t=>t.name==='wallet_receivables');
-    assert.equal(scan.annotations.readOnlyHint, true);
-    assert.match(scan.description, /incomplete.*empty/i);
-    assert.match(scan.description, /paidTransactionHash/);
+    const milestones = tools.find(t=>t.name==='marketplace_task_milestones');
+    assert.equal(milestones.annotations.readOnlyHint, true);
+    assert.equal(tools.find(t=>t.name==='wallet_receivables').annotations.readOnlyHint, true);
+    assert.match(milestones.description, /paidTransactionHash.*SEND/);
+    assert.match(milestones.description, /wallet_receivables.*recipientAddress/);
+    assert.match(milestones.description, /empty.*incomplete/i);
     const taskSearch = tools.find(t=>t.name==='marketplace_tasks_search');
     assert.match(taskSearch.description, /open tasks by default/i);
     assert.equal(taskSearch.inputSchema.properties.includeInProgress.type, 'boolean');

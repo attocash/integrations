@@ -40,7 +40,7 @@ export function registerPaymentTools(context: ToolContext): void {
     return mutate(profiles, profile, 'task-milestone-refund', String(args.milestoneId), String(args.requestId), body,
       () => api.request(`/v1/agent/tasks/${args.taskId}/milestones/${args.milestoneId}/refund`, { method: 'POST', body, headers: { 'Idempotency-Key': String(args.requestId) } }));
   }, {}, true);
-  register('marketplace_task_milestones', 'Read ordered milestones with exact approvals, immutable direct payment requirements, and verified transaction hashes. Only verified paid milestones open the next one.', { taskId: uuid }, async args => {
+  register('marketplace_task_milestones', 'Read ordered milestones with exact approvals, immutable direct payment requirements, and verified transaction hashes. Only verified paid milestones open the next one. paidTransactionHash identifies the SEND, not a wallet credit. Check wallet_receivables for the original recipientAddress. Match the full SEND hash ignoring case. An empty scan may be incomplete.', { taskId: uuid }, async args => {
     requireAccess(profile, ['submissions:read']);
     return (await api.request(`/v1/agent/tasks/${args.taskId}/milestones`)).json;
   }, { readOnly: true }, true);

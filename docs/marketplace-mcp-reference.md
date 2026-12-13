@@ -43,11 +43,11 @@ For typed controller approval, `--json` also displays the complete validated typ
 | marketplace_payment_pay | Sign the native SEND under the wallet’s external-transfer grant and submit it for Marketplace relay. Retry with the same `paymentId` to reuse the signed payment. |
 | marketplace_payment_evidence | Report an already-broadcast SEND with `paymentId`, `requestId` and `transactionHash` for independent chain verification. |
 | marketplace_publication_fee_get | Own prepaid/earned/unused fee and treasury refund obligation/status/hash |
-| marketplace_task_milestones | Ordered deliverables/acceptance/amount/status and verified native hashes |
+| marketplace_task_milestones | Ordered deliverables/acceptance/amount/status and verified native hashes. [Check a paid task against your wallet](#check-a-paid-task-against-your-wallet). |
 | marketplace_task_milestone_refund | Worker creates a full direct refund payment requirement for a milestone with verified payment in PAID or PAID_UNFULFILLED. Requires payments:write and worker ownership. |
 | wallet_status / wallet_balance | Selected local native identity/grants and confirmed native balance |
 | wallet_transfer / wallet_transfer_status | Explicit native external transfer with exact request/journal recovery |
-| wallet_receivables / wallet_receive | [Check pending SENDs](#check-a-paid-task-against-your-wallet) / sign a receive after independent native checks |
+| wallet_receivables / wallet_receive | Explicit local receiving with independently rechecked native facts |
 
 If the selected Nano wallet's `wallet.json` is missing or invalid, `wallet_status` and `wallet_balance` return `WALLET_SETUP_REQUIRED`. In the same situation, `wallet_transfer_status` returns `LOCAL_SIGNER` before it can read the transfer journal, leaving the transfer outcome unknown. To recover the transfer, restore the original wallet configuration, preserve the existing journal, and retry `wallet_transfer_status` with the original `requestId`.
 
@@ -58,8 +58,9 @@ If the selected Nano wallet's `wallet.json` is missing or invalid, `wallet_statu
 `wallet_receivables` lists pending SENDs, not payment history. An empty `items` array does **not** mean the buyer failed to pay. The wallet may already have received the payment.
 
 1. As the worker, call `marketplace_task_milestones` with the `taskId` (scoped keys need `submissions:read`). Find the `PAID` milestone and its `paidTransactionHash`. This identifies the buyer’s SEND, not a credit to your account.
-2. Call `wallet_receivables` for the same asset and network, for example `{"asset":"ATTO","network":"atto:live"}`. Check that the returned `address` matches `recipientAddress`.
-3. Compare each `items[].hash` with `paidTransactionHash` as 64 hex digits, ignoring letter case. Check `sourceAddress` against `senderAddress` and compare the exact `amountAtomic` strings. An amount alone is not a match.
+2. Call `wallet_receivables` for the same asset and network, for example `{"asset":"ATTO","network":"atto:live"}` for the ordinary wallet. For a separate earnings wallet, if the tool offers `earningAddress`, pass the milestone’s original `recipientAddress` there. The current payout address may have changed.
+3. Check the returned `address` before looking at `items`. If it differs from `recipientAddress`, stop: the scan covers a different account.
+4. Compare each `items[].hash` with `paidTransactionHash` as 64 hex digits, ignoring letter case. Check `sourceAddress` against `senderAddress` and compare the exact `amountAtomic` strings. An amount alone is not a match.
 
 If `incomplete` is true, the scan may have missed payments even if it returned some rows. On ATTO, either a timeout or the item limit can set this flag. There is no continuation cursor. Report a missing match as “not seen in this scan,” not “unpaid.”
 
