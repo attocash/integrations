@@ -60,37 +60,56 @@ export async function currentPayout(api: MarketplaceApiClient, asset: Asset): Pr
 // Separate from login, credential and identity-link handoffs. A unique state per write fences concurrent terminals.
 export function payoutJournal(store: MarketplaceProfileStore, profile: MarketplaceProfile, before: Payout, clear: boolean) {
   const {asset} = before;
-  const key = mutationHash(['payout',profile.id,profile.origin,profile.audience,profile.accountId,profile.identityId,
-    profile.controllerNetwork,profile.controllerAddress,profile.controllerIndex,asset,clear]);
-  const handle = key.slice(0,32);
-  let saved;
-  try { saved = store.getHandoff(profile.id, handle); }
-  catch (error) {
-    if (!(error instanceof ProfileError && error.code === 'HANDOFF_NOT_FOUND')) throw error;
+  function read(clear: boolean) {
+    const key = mutationHash(['payout',profile.id,profile.origin,profile.audience,profile.accountId,profile.identityId,
+      profile.controllerNetwork,profile.controllerAddress,profile.controllerIndex,asset,clear]);
+    const handle = key.slice(0,32);
+    let saved;
+    try { saved = store.getHandoff(profile.id, handle); }
+    catch (error) {
+      if (!(error instanceof ProfileError && error.code === 'HANDOFF_NOT_FOUND')) throw error;
+    }
+    if (saved && (saved.kind !== 'PAYOUT' || saved.requestHash !== key)) throw invalid();
+    const payload = saved && JSON.parse(saved.privatePayload);
+    const change = payload ? pending.parse(payload) : undefined;
+    if (change && (change.before.asset !== asset || clear !== (change.wallet === null))) throw invalid();
+    return {key, handle, state:saved?.state, privatePayload:saved?.privatePayload, change};
   }
-  if (saved && (saved.kind !== 'PAYOUT' || saved.requestHash !== key)) throw invalid();
-  let state = saved?.state, privatePayload = saved?.privatePayload;
-  const payload = saved && JSON.parse(saved.privatePayload);
-  const prior = payload ? pending.parse(payload) : undefined;
-  if (prior && (prior.before.asset !== asset || clear !== (prior.wallet === null))) throw invalid();
+
+  const entry = read(clear);
+  const {key,handle} = entry;
   function save(next: Change | null) {
     const updated = randomUUID();
     const json = JSON.stringify(next);
-    if (!state) store.putHandoff(profile.id, handle, 'PAYOUT', key, updated, json, 0);
-    else if (!store.claimHandoff(profile.id, handle, state, updated, json)) throw changed();
-    state = updated;
-    privatePayload = json;
+    if (!entry.state) store.putHandoff(profile.id, handle, 'PAYOUT', key, updated, json, 0);
+    else if (!store.claimHandoff(profile.id, handle, entry.state, updated, json)) throw changed();
+    entry.state = updated;
+    entry.privatePayload = json;
+    entry.change = next ?? undefined;
   }
 
   return {
-    prior,
+    resume() {
+      const {change} = entry;
+      // At the same revision an expired change can be retired without the old wallet.
+      if (change?.signed && before.revision === change.before.revision && proofsExpired(change)) save(null);
+      return entry.change;
+    },
     save,
     check() {
-      if (!state) return;
+      if (!entry.state) return;
       const current = store.getHandoff(profile.id, handle);
-      if (current.state !== state || current.privatePayload !== privatePayload || current.requestHash !== key) throw changed();
+      if (current.state !== entry.state || current.privatePayload !== entry.privatePayload || current.requestHash !== key) throw changed();
+    },
+    // SET and CLEAR have distinct legacy journals. Re-read the other one after each approval or signing step.
+    checkOpposite() {
+      const other = read(!clear).change;
+      if (other?.signed && other.before.revision === before.revision && !proofsExpired(other)) {
+        throw new ProfileError('PAYOUT_PENDING', `An earlier signed change is unconfirmed. Resume earnings ${clear ? 'setup' : 'clear'} for this profile and asset first.`);
+      }
     },
     async prepare(api: MarketplaceApiClient, controller: EarningWallet, wallet: EarningWallet | null, nanoIntent?: Change['nanoIntent']) {
+      const prior = entry.change;
       const authorizingNetwork = proofNetwork(controller);
       const next: Change = prior && !prior.signed && prior.authorizingNetwork === authorizingNetwork
         && isDeepStrictEqual(prior.wallet,wallet) && isDeepStrictEqual(prior.before,before) && !proofsExpired(prior)

@@ -64,12 +64,13 @@ export async function controllerWallet({profile,home,env}: Context): Promise<Ear
 /** Bind the review to native identity and authority, including pending settings and the unchanged payer. */
 export async function localReview({home,env,profile,asset}: Context, wallet: EarningWallet | null, controller?: EarningWallet,
   provision?: DeferredWalletPlan) {
-  const selected = wallet && readEarningWallet(home,profile,asset);
   const payer = readWalletMetadata(home);
   const context = {profile, walletEnv:walletEnvironmentFrom(home,env,payer)};
-  const destination = wallet && await inspect(wallet,'destination');
+  const target = wallet
+    ? {selected:readEarningWallet(home,profile,asset), destination:await inspect(wallet,'destination')}
+    : {selected:null, destination:null};
   const authorizer = controller && !isDeepStrictEqual(controller,wallet) ? await inspect(controller,'controller') : undefined;
-  return {payer, selected, destination, authorizer};
+  return {payer, ...target, authorizer};
 
   async function inspect(target: EarningWallet, role: 'destination' | 'controller') {
     const plan = role === 'destination' ? provision : undefined;
@@ -96,16 +97,17 @@ export async function localReview({home,env,profile,asset}: Context, wallet: Ear
   }
 }
 
-export type Review = Awaited<ReturnType<typeof localReview>>;
+type Review = Awaited<ReturnType<typeof localReview>>;
 
-export function needsSelection({destination, selected}: Review) {
-  return destination && (!destination.receive || !isDeepStrictEqual(destination.wallet,selected));
+export function selectionToSave(review: Review) {
+  const {destination, selected} = review;
+  if (destination && (!destination.receive || !isDeepStrictEqual(destination.wallet,selected))) return review;
 }
 
 /** Update only the reviewed grant. The controller may share this native wallet at another index. */
-export function withReceiveGrant(review: Review): Review {
+export function withReceiveGrant(review: NonNullable<ReturnType<typeof selectionToSave>>) {
   const expected = structuredClone(review);
-  const destination = expected.destination!;
+  const destination = expected.destination;
   const wallet = destination.wallet;
   expected.selected = wallet;
   if (destination.receive) return expected;

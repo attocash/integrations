@@ -1,14 +1,13 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { DatabaseSync } from 'node:sqlite';
-import { setMarketplaceReceiveGrant, withUnchangedMarketplaceWalletSetup } from '@attocash/cli/internal-marketplace';
+import { setMarketplaceReceiveGrant, withUnchangedMarketplaceWalletSetup, type MarketplaceWalletSetupSnapshot } from '@attocash/cli/internal-marketplace';
 import { loadConfiguration, withNanoReceivePermission, setNanoReceiveGrant, type NanoWalletConfiguration } from '@attocash/atto-marketplace-nano-adapter';
 import { z } from 'zod';
 import { attoNetworks, xnoFundingNetworks } from './asset-network.js';
 import { isControllerAddress } from './marketplace-validation.js';
 import { assertWalletDirectory, MarketplaceProfileStore, ProfileError, type MarketplaceProfile } from './profile-store.js';
 import { validateWalletPath } from './private-directory.js';
-import type { Context, Review } from './earnings-review.js';
-import { restrictPreferencesAccess, walletMetadataFrom } from './wallet-preferences.js';
+import { restrictPreferencesAccess, walletMetadataFrom, type WalletSelection } from './wallet-preferences.js';
 import { requireSetupTerminal } from './terminal-input.js';
 import type { WalletAsset, WalletRequest } from './wallet-host.js';
 
@@ -66,11 +65,21 @@ function earningFrom(db: DatabaseSync, profile: MarketplaceProfile, asset: Walle
   return wallet;
 }
 
-export async function saveEarningWallet({home, profile}: Pick<Context, 'home' | 'profile'>, review: Review,
+type SelectionReview = {
+  payer: WalletSelection | undefined;
+  selected: EarningWallet | undefined;
+  destination: {
+    wallet: EarningWallet;
+    native: {atto?: MarketplaceWalletSetupSnapshot; nano?: NanoWalletConfiguration};
+    receive: boolean;
+    access: {explicitReceiveGrant: boolean};
+  };
+};
+
+export async function saveEarningWallet({home, profile}: {home:string; profile:MarketplaceProfile}, review: SelectionReview,
   {enabled, terminalConfirmed}: {enabled: boolean; terminalConfirmed: true}): Promise<void> {
   requireSetupTerminal();
   if (terminalConfirmed !== true || typeof enabled !== 'boolean') throw new ProfileError('TERMINAL_REQUIRED', 'Confirm receive access in the local terminal.');
-  if (!review.destination) throw unavailable();
   const {wallet, native, receive, access} = review.destination;
   checkWallet(wallet);
   assertWalletDirectory(wallet.directory);
@@ -84,17 +93,19 @@ export async function saveEarningWallet({home, profile}: Pick<Context, 'home' | 
     try {
       restrictPreferencesAccess(db, 'earning_wallets');
       db.exec('BEGIN IMMEDIATE');
-      if (!hasTable(db)) db.exec(schema);
       // BEGIN IMMEDIATE excludes another terminal changing either selection until commit.
-      if (!isDeepStrictEqual(review.selected, earningFrom(db,profile,asset))
+      const exists = hasTable(db);
+      const selected = exists ? earningFrom(db,profile,asset) : undefined;
+      if (!isDeepStrictEqual(review.selected, selected)
         || !isDeepStrictEqual(review.payer, walletMetadataFrom(db))
-        || (!enabled && !isDeepStrictEqual(wallet, earningFrom(db,profile,asset,address)))) {
+        || (!enabled && (!exists || !isDeepStrictEqual(wallet, earningFrom(db,profile,asset,address))))) {
         throw new ProfileError('WALLET_CONFIGURATION_CHANGED', 'The wallet selection changed during approval. Review it again.');
       }
       // Keep previous addresses reachable for frozen work. Revoking a historical
       // grant must not select that wallet again.
       if (enabled) {
-        db.prepare(`UPDATE earning_wallets SET selected=0 WHERE ${scope} AND selected=1`).run(...key);
+        if (!exists) db.exec(schema);
+        else db.prepare(`UPDATE earning_wallets SET selected=0 WHERE ${scope} AND selected=1`).run(...key);
         db.prepare(`INSERT OR REPLACE INTO earning_wallets
           (origin,account_id,profile_id,asset,address,directory,wallet_index,network,selected)
           VALUES(?,?,?,?,?,?,?,?,1)`).run(...key, address, directory, index, network);

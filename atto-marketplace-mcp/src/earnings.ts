@@ -3,7 +3,7 @@ import { mutationHash } from './canonical-json.js';
 import { defaultMarketplaceHome, defaultMarketplaceProfile } from './defaults.js';
 import { readEarningWallet, requireBundledHost, saveEarningWallet } from './earning-wallet.js';
 import { readEarnings } from './earnings-api.js';
-import { changed, controllerWallet, localReview, needsSelection, walletSource, withReceiveGrant,
+import { changed, controllerWallet, localReview, selectionToSave, walletSource, withReceiveGrant,
   type Context, type Source } from './earnings-review.js';
 import { walletEnvironment } from './wallet-home.js';
 import { localWallet, payoutReadiness, receiverHint } from './earning-readiness.js';
@@ -119,7 +119,8 @@ async function revoke(ctx: Context, prompt: Prompt, address?: string) {
     return {status:'no-separate-earnings-wallet',receive:local?.info.permissions.receive ?? null};
   }
   const review = await localReview(ctx,wallet);
-  const {access} = review.destination!;
+  if (!review.destination || (!address && !isDeepStrictEqual(review.selected,wallet))) throw changed();
+  const {access} = review.destination;
   await approve(prompt, [
     'Revoke the native receive grant for this wallet and account?',
     terminalFields({...account(profile),wallet,existingAccess:access}),
@@ -129,8 +130,7 @@ async function revoke(ctx: Context, prompt: Prompt, address?: string) {
       : 'This account has no transfer permission that permits receiving.',
     'Marketplace payouts, login and payment settings stay unchanged.',
   ].join('\n'));
-  if (!isDeepStrictEqual(wallet,readEarningWallet(home,profile,asset,address))
-    || !isDeepStrictEqual(review,await localReview(ctx,wallet))) throw changed();
+  if (!isDeepStrictEqual(review,await localReview(ctx,wallet))) throw changed();
   await saveEarningWallet(ctx,review,{enabled:false,terminalConfirmed:true});
   const local = availableWallet(ctx,wallet.address);
   return {status:'receive-grant-revoked',wallet,receive:local?.info.permissions.receive ?? null,
@@ -147,11 +147,11 @@ async function selectForAgent(store: MarketplaceProfileStore, ctx: Context, api:
     'Use --wallet-dir with the existing wallet for the current payout address. Only a controller can replace the destination.');
   const {wallet} = await walletSource(ctx,current,source,prompt);
   if (wallet.address !== current.address || wallet.network !== current.network) throw changed();
-  const review = await localReview(ctx,wallet);
-  if (needsSelection(review)) {
+  const review = selectionToSave(await localReview(ctx,wallet));
+  if (review) {
     await approve(prompt, [
       'Select this existing payout wallet for receiving on the scoped profile.',
-      terminalFields({...account(profile),wallet,existingAccess:review.destination?.access,currentlyAllowsReceiving:review.destination?.receive,previousLocalWallet:review.selected}),
+      terminalFields({...account(profile),wallet,existingAccess:review.destination.access,currentlyAllowsReceiving:review.destination.receive,previousLocalWallet:review.selected}),
       'The native receive grant applies to this wallet across local profiles. The login, payout and spending settings stay unchanged.',
     ].join('\n'));
     if (!isDeepStrictEqual(profile,store.getProfile(profile.id))
@@ -166,40 +166,24 @@ async function configure(store: MarketplaceProfileStore, api: MarketplaceApiClie
   clear: boolean, source: Source, prompt: Prompt) {
   const {profile,home,asset} = ctx;
   const journal = payoutJournal(store,profile,before,clear);
-  let saved = journal.prior;
   const resume = `${marketplaceCommand} earnings ${clear ? 'clear' : 'setup'} --asset ${asset} --home ${shellQuote(home)} --profile ${shellQuote(profile.id)}`;
-  // SET and CLEAR have distinct legacy journals. An unconfirmed opposite action
-  // must be reconciled before approving another change at the same revision.
-  const checkOpposite = () => {
-    const other = payoutJournal(store,profile,before,!clear).prior;
-    if (other?.signed && other.before.revision === before.revision && !proofsExpired(other)) {
-      throw new ProfileError('PAYOUT_PENDING', `An earlier signed change is unconfirmed. Resume earnings ${clear ? 'setup' : 'clear'} for this profile and asset first.`);
-    }
-  };
-  const pin = () => {
+  const pinSession = () => {
     journal.check();
-    if (!saved?.signed) checkOpposite();
     const current = store.getProfile(profile.id);
     requireSession(current);
     if (!isDeepStrictEqual(account(current),account(profile))) throw changed();
   };
-  pin();
-  if (saved?.signed && before.revision === saved.before.revision) {
-    if (proofsExpired(saved)) {
-      // The revision has not advanced. No old signatures are needed to select a replacement.
-      journal.save(null);
-      saved = undefined;
-      checkOpposite();
-    } else if (source.replace || source.directory && source.directory !== saved.wallet?.directory
-        || source.index !== undefined && source.index !== saved.wallet?.index) {
+  pinSession();
+  const saved = journal.resume();
+  if (saved?.signed) {
+    if (before.revision === saved.before.revision && (source.replace || source.directory && source.directory !== saved.wallet?.directory
+        || source.index !== undefined && source.index !== saved.wallet?.index)) {
       throw new ProfileError('PAYOUT_PENDING', `A signed change for ${saved.wallet?.address} is unconfirmed. No change was submitted. To resume it, run ${resume}. To choose another wallet, wait for the pending proofs to expire at ${saved.proofs?.authorizingProof.expiresAt} and check status again.`);
     }
-  }
-  if (saved?.signed) {
     const {wallet, before:original, signed} = saved;
     // At a later revision only an idempotent read of the recorded outcome can succeed.
     return submit(saved,async () => {
-      pin();
+      pinSession();
       if (before.revision > original.revision) return;
       if (!before.changesEnabled) throw paused();
       const current = await localReview(ctx,wallet,await controllerWallet(ctx));
@@ -207,10 +191,15 @@ async function configure(store: MarketplaceProfileStore, api: MarketplaceApiClie
         journal.save(null);
         throw changed();
       }
-      pin();
+      pinSession();
     });
   }
 
+  journal.checkOpposite();
+  const pin = () => {
+    pinSession();
+    journal.checkOpposite();
+  };
   if (clear && before.source !== 'EXPLICIT') return {status:'no-override',payout:before};
   if (clear) requireBundledHost(ctx.env);
   const choose = source.replace || source.directory !== undefined || source.index !== undefined;
@@ -239,8 +228,8 @@ async function configure(store: MarketplaceProfileStore, api: MarketplaceApiClie
   if (controller) pin();
   const prepared = controller && await journal.prepare(api, controller, wallet, provision?.intent);
   const resultAddress = wallet?.address ?? before.fallbackAddress;
-  const select = needsSelection(reviewed);
-  if (wallet && !needsChange && !select) return {status:'ready',payout:before,optionalReceiver:receiverHint(wallet)};
+  const selection = selectionToSave(reviewed);
+  if (wallet && !needsChange && !selection) return {status:'ready',payout:before,optionalReceiver:receiverHint(wallet)};
   const review = [
     clear ? 'Clear the explicit earnings destination.' : !needsChange ? 'Keep the current earnings destination.'
       : before.address ? 'Replace the current earnings destination.' : 'Set the earnings destination.',
@@ -270,9 +259,9 @@ async function configure(store: MarketplaceProfileStore, api: MarketplaceApiClie
     await check();
     if (provision) { await provision.commit(); await check(); }
     const signatures = prepared && await signChange(prepared,check);
-    if (select) {
-      await saveEarningWallet(ctx,reviewed,{enabled:true,terminalConfirmed:true});
-      expected = withReceiveGrant(reviewed);
+    if (selection) {
+      await saveEarningWallet(ctx,selection,{enabled:true,terminalConfirmed:true});
+      expected = withReceiveGrant(selection);
       await check();
     }
     if (wallet) {

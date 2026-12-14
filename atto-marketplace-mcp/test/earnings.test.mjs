@@ -393,6 +393,26 @@ test('revoking with an unselected default wallet does not require opening its ke
   assert.equal(f.state.keys,0);
 });
 
+test('revocation rechecks the historical address even when the current selection is unchanged',async t=>{
+  // Given a grant for a previously selected wallet.
+  const f = await fixture(t);
+  await f.run('setup',['--wallet-dir',f.directory]);
+  const db = MarketplaceProfileStore.openWalletPreferences(f.home,false);
+  try {
+    db.exec('UPDATE earning_wallets SET selected=0');
+
+    // When the historical address disappears during approval.
+    await assert.rejects(f.run('revoke',['--address',f.address],()=>{
+      db.exec('DELETE FROM earning_wallets');
+      return 'APPROVE';
+    }),{code:'WALLET_CONFIGURATION_CHANGED'});
+  } finally { db.close(); }
+
+  // Then the native grant stays intact and no wallet is selected.
+  assert.deepEqual((await f.snapshot()).receiveIndexes,[0]);
+  assert.equal(f.selected(),undefined);
+});
+
 for (const asset of ['ATTO','XNO']) {
   test(`${asset} can bind the existing wallet during a pause and revoke with the controller offline`,async t=>{
     const f=await fixture(t,asset);
@@ -441,6 +461,27 @@ test('opposing commands leave a pending signed payout intact until reconciliatio
   assert.equal(f.state.prepare.length,2);
   assert.deepEqual(f.state.complete[0],f.state.complete[1]);
   assert.deepEqual(f.state.complete[2],f.state.complete[3]);
+});
+
+test('a concurrent clear during approval blocks a new receive grant until reconciliation',async t=>{
+  // Given an existing payout without a local grant.
+  const f = await fixture(t);
+  Object.assign(f.state.route,{source:'EXPLICIT',revision:4,address:f.address});
+
+  // When another terminal signs a clear while the setup prompt is open.
+  await assert.rejects(f.run('setup',['--wallet-dir',f.directory],async()=>{
+    f.state.beforeCommitFailure = true;
+    await assert.rejects(f.run('clear'),{code:'MARKETPLACE_UNAVAILABLE'});
+    return 'APPROVE';
+  }),{code:'PAYOUT_PENDING'});
+
+  // Then the grant is untouched and the exact clear can still complete.
+  assert.equal(f.selected(),undefined);
+  assert.deepEqual((await f.snapshot()).receiveIndexes,[]);
+  f.state.beforeCommitFailure = false;
+  assert.equal((await f.run('clear')).status,'cleared');
+  assert.equal(f.state.prepare.length,1);
+  assert.deepEqual(f.state.complete[1],f.state.complete[0]);
 });
 
 test('fresh clear respects a custom host before preparing a proof or accessing the bundled key',async t=>{
