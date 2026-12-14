@@ -5,7 +5,7 @@ import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { createMarketplaceMcpServer } from './server.js';
-import { MarketplaceProfileStore } from './profile-store.js';
+import { MarketplaceProfileStore, ProfileError } from './profile-store.js';
 import { runSetup } from './setup.js';
 import { runWalletSetup } from './wallet-setup.js';
 import { defaultMarketplaceHome, defaultMarketplaceProfile, loginAuthorizationHelp } from './defaults.js';
@@ -71,6 +71,11 @@ export async function run(argv = process.argv.slice(2), env = process.env): Prom
     await server.connect(new StdioServerTransport());
   } catch (error) {
     await close();
+    if (error instanceof ProfileError && error.code === 'PROFILE_REQUIRED') {
+      throw new ProfileError(error.code,
+        'No matching profile. Check --home and --profile against the mcpServers entry from guided setup. '
+        + 'Configure a Marketplace MCP profile in a local terminal if needed: https://atto.market/setup');
+    }
     throw error;
   }
 }

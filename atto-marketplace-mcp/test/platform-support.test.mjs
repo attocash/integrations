@@ -87,11 +87,16 @@ test('native startup creates private storage and reaches the profile-required bo
   t.after(() => rm(parent, {recursive:true,force:true}));
   const home = join(parent, 'new profile');
   // When the actual package entrypoint starts without a configured profile.
-  await assert.rejects(execute(process.execPath, [join(directory,'dist/main.js'),'--profile','missing','--home',home], {timeout:60_000}), error => {
-    // Then private storage succeeds and only the normal missing-profile error is reported.
+  const profileId = 'private-test-profile';
+  await assert.rejects(execute(process.execPath, [join(directory,'dist/main.js'),'--profile',profileId,'--home',home], {timeout:60_000}), error => {
+    // Then stderr covers first setup and an existing profile selected incorrectly, without echoing either value.
     assert.equal(error.code, 1);
     assert.equal(error.stdout, '');
     assert.match(error.stderr, /Configure a Marketplace MCP profile/);
+    assert.ok(error.stderr.includes('https://atto.market/setup'));
+    for (const hint of ['mcpServers', '--home', '--profile']) assert.ok(error.stderr.includes(hint), hint);
+    assert.ok(!error.stderr.includes(home));
+    assert.ok(!error.stderr.includes(profileId));
     return true;
   });
   assertPrivatePermissions(home, 'directory');
