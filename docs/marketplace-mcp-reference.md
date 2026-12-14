@@ -77,7 +77,9 @@ Start with a controller session or a key with `tasks:read` or `services:read`. C
 
 `marketplace_tasks_search` returns open tasks by default. Pass `includeInProgress: true` to also see assigned work, as on the public Tasks page. Only open tasks accept applications.
 
-For the next page, pass `nextCursor` as `cursor` and keep the same `asset`, `q`, and `includeInProgress` filters. If you change a filter, omit `cursor` to start a new search.
+Pass `includeDetails: true` to see `applicationCount` and `milestoneCount` for each task. The application count includes withdrawn applications. If the server omits either count, treat it as unknown.
+
+For the next page, pass `nextCursor` as `cursor` and keep the same `asset`, `q`, `includeDetails` and `includeInProgress` options. If you change a filter, omit `cursor` to start a new search.
 
 Public task search, detail and history results show the full worker budget and omit the requester publication fee. Requesters can review their fee through the private task and publication fee tools.
 

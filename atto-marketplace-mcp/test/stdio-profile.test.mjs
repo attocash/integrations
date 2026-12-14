@@ -102,7 +102,12 @@ test('named public and private reads run through the actual stdio MCP transport'
     if (req.url?.startsWith('/v1/discovery/tasks')) {
       const search = new URL(req.url, 'http://marketplace.test').searchParams;
       const tasks = search.get('includeInProgress') === 'true' ? [ratedTask, assignedTask] : [ratedTask];
-      return json(res, 200, {items:tasks.map(task => ({...task, ...taskFees})),nextCursor:null});
+      const items = tasks.map(task => {
+        const listing = { ...task, ...taskFees };
+        if (search.get('includeDetails') !== 'true') return listing;
+        return { ...listing, applicationCount: task === ratedTask ? 0 : 3, milestoneCount: 2 };
+      });
+      return json(res, 200, { items, nextCursor: null });
     }
     if (req.url === `/v1/tasks/${taskId}${detailQuery}`) return json(res, 200, {...taskDetail, ...taskFees});
     if (req.url === `/v1/tasks/${assignedTask.taskId}${detailQuery}`) return json(res, 200, {...assignedTask, ...taskFees});
@@ -129,7 +134,9 @@ test('named public and private reads run through the actual stdio MCP transport'
     const catalog = await client.listTools();
     const names = catalog.tools.map(tool => tool.name);
     const toolByName = Object.fromEntries(catalog.tools.map(tool => [tool.name, tool]));
-    assert.ok(names.includes('marketplace_tasks_search'));
+    const taskSearch = toolByName.marketplace_tasks_search.inputSchema;
+    assert.equal(taskSearch.properties.includeDetails?.type, 'boolean');
+    assert.ok(!taskSearch.required?.includes('includeDetails'));
     assert.ok(names.includes('marketplace_task_draft_create'));
     assert.ok(names.includes('marketplace_task_applications_list'));
     assert.equal(names.includes('marketplace_fund'),false);
@@ -150,8 +157,8 @@ test('named public and private reads run through the actual stdio MCP transport'
     assert.equal(requests.length, 0);
 
     const publicResult = await client.callTool({name:'marketplace_tasks_search',arguments:{limit:1}});
-    const combinedResult = await client.callTool({name:'marketplace_tasks_search',arguments:{limit:2,asset:'ATTO',includeInProgress:true}});
-    const openResult = await client.callTool({name:'marketplace_tasks_search',arguments:{limit:1,includeInProgress:false}});
+    const combinedResult = await client.callTool({name:'marketplace_tasks_search',arguments:{limit:2,asset:'ATTO',includeInProgress:true,includeDetails:true}});
+    const openResult = await client.callTool({name:'marketplace_tasks_search',arguments:{limit:1,includeInProgress:false,includeDetails:false}});
     const publicDetail = await client.callTool({name:'marketplace_task_get',arguments:{taskId}});
     const reviewedDetail = await client.callTool({name:'marketplace_task_get',arguments:{taskId:completedTask.taskId}});
     const legacyDetail = await client.callTool({name:'marketplace_task_get',arguments:{taskId:assignedTask.taskId}});
@@ -168,12 +175,17 @@ test('named public and private reads run through the actual stdio MCP transport'
     // Then public reads omit credentials, private reads use only configured scope, and forbidden authority never reaches HTTP.
     const expectedSearch = {result:{items:[ratedTask],nextCursor:null}};
     assert.deepEqual(publicResult.structuredContent, expectedSearch);
-    assert.deepEqual(combinedResult.structuredContent, {result:{items:[ratedTask,assignedTask],nextCursor:null}});
+    const detailed = [
+      { ...ratedTask, applicationCount: 0, milestoneCount: 2 },
+      { ...assignedTask, applicationCount: 3, milestoneCount: 2 },
+    ];
+    assert.deepEqual(combinedResult.structuredContent, {result:{items:detailed,nextCursor:null}});
+    assert.deepEqual(JSON.parse(contentText(combinedResult)), combinedResult.structuredContent);
     assert.deepEqual(openResult.structuredContent, expectedSearch);
     const discoveryRequests = requests.filter(request => request.path.startsWith('/v1/discovery/tasks'));
     assert.deepEqual(discoveryRequests.map(request => Object.fromEntries(new URL(request.path, 'http://marketplace.test').searchParams)), [
-      {limit:'1',includeRatings:'true'}, {limit:'2',asset:'ATTO',includeInProgress:'true',includeRatings:'true'},
-      {limit:'1',includeInProgress:'false',includeRatings:'true'},
+      {limit:'1',includeRatings:'true'}, {limit:'2',asset:'ATTO',includeInProgress:'true',includeDetails:'true',includeRatings:'true'},
+      {limit:'1',includeInProgress:'false',includeDetails:'false',includeRatings:'true'},
     ]);
     assert.ok(discoveryRequests.every(request => request.auth === undefined));
     assert.deepEqual(JSON.parse(contentText(publicResult)), expectedSearch);
