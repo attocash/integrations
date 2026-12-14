@@ -78,6 +78,10 @@ async function fixture(t, asset = 'ATTO') {
     const body = JSON.parse(options.body);
     if (path === base+'/changes') {
       state.prepare.push(body);
+      if (state.lostPreparation) {
+        state.lostPreparation = false;
+        throw new Error('lost preparation response');
+      }
       const old = state.route;
       assert.equal(body.expectedRevision,old.revision);
       const binding = createHash('sha256').update(['marketplace-payout-v1',profile.accountId,profile.identityId,body.requestId,
@@ -203,6 +207,42 @@ test('tampered destination and stale controller permissions cannot grant access 
   assert.equal(f.state.complete.length,0);
   assert.equal(f.state.keys,0);
   assert.deepEqual((await f.snapshot()).receiveIndexes,[]);
+});
+
+test('a damaged earnings selection stops replacement before prompting for a recovery wallet',async t=>{
+  // Given a stored earnings selection with an invalid schema.
+  const f = await fixture(t);
+  const db = MarketplaceProfileStore.openWalletPreferences(f.home,false);
+  try { db.exec('CREATE TABLE earning_wallets (invalid TEXT)'); }
+  finally { db.close(); }
+
+  // When the operator asks to replace the wallet.
+  await assert.rejects(f.run('setup',['--replace'],()=>assert.fail('unexpected wallet prompt')),{code:'WALLET_SETUP_REQUIRED'});
+
+  // Then wallet recovery and payout preparation never start.
+  assert.equal(f.state.prompts.length,0);
+  assert.equal(f.state.keys,0);
+  assert.deepEqual(f.state.prepare,[]);
+});
+
+test('a failed preparation keeps its request ID and wallet for the next setup',async t=>{
+  // Given a setup interrupted before it could present either proof.
+  const f = await fixture(t);
+  f.state.lostPreparation = true;
+  await assert.rejects(f.run('setup',['--wallet-dir',f.directory]),{code:'MARKETPLACE_UNAVAILABLE'});
+  assert.equal(f.state.prompts.length,0);
+  assert.equal(f.selected(),undefined);
+
+  // When the operator resumes without specifying the original directory.
+  const result = await f.run('setup');
+
+  // Then the same request succeeds with one approval and one completion.
+  assert.equal(result.status,'configured');
+  assert.equal(f.state.prepare.length,2);
+  assert.deepEqual(f.state.prepare[1],f.state.prepare[0]);
+  assert.equal(f.state.prompts.length,1);
+  assert.equal(f.state.complete.length,1);
+  assert.equal(f.selected().directory,f.directory);
 });
 
 test('unsigned approval resumes the same pair, and a revoked grant prevents a pending signed change taking effect',async t=>{

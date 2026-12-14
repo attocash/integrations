@@ -31,7 +31,8 @@ test('wallet status and balance can select a separate recipient without changing
     t.after(() => saved ? Object.defineProperty(stream, 'isTTY', saved) : delete stream.isTTY);
   }
   const wallet = {asset, network, directory:f.directory, index:1, address:earningAddress};
-  await saveEarningWallet(home, profile, wallet, true, true, await localReview({home, profile, asset, env:{}}, wallet));
+  const ctx = {home, profile, asset, env:{}};
+  await saveEarningWallet(ctx, await localReview(ctx, wallet), {enabled:true, terminalConfirmed:true});
   const server = createMarketplaceMcpServer({profiles, profileId, env:{}});
   const client = new Client({name:'wallet-recipient-test', version:'1'});
   const [left, right] = InMemoryTransport.createLinkedPair();

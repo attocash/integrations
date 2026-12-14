@@ -15,7 +15,7 @@ const { readWalletSelection, saveWalletSelection } = await source('wallet-prefer
 const { localReview } = await source('earnings-review');
 async function saveEarningWallet(home,profile,wallet,enabled,confirmed) {
   const review = await localReview({home,profile,asset:wallet.asset,env:{}},wallet);
-  return commit(home,profile,wallet,enabled,confirmed,review);
+  return commit({home,profile},review,{enabled,terminalConfirmed:confirmed});
 }
 const { callWallet } = await source('wallet-process');
 const { executeWalletRequest } = await source('wallet-host');
@@ -58,7 +58,7 @@ test('earnings keep the original payer and previous recipients scoped to the rev
   assert.equal(readEarningWallet(home,profile,'XNO'),undefined);
   const stale = await localReview({home,profile,asset:'XNO',env:{}},next);
   await saveEarningWallet(home,profile,first,true,true);
-  await assert.rejects(commit(home,profile,next,true,true,stale),{code:'WALLET_CONFIGURATION_CHANGED'});
+  await assert.rejects(commit({home,profile},stale,{enabled:true,terminalConfirmed:true}),{code:'WALLET_CONFIGURATION_CHANGED'});
   assert.equal(readEarningWallet(home,profile,'XNO').address,first.address);
   await saveEarningWallet(home,profile,next,true,true);
   assert.deepEqual(readEarningWallet(home,profile,'XNO'),next);

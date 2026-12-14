@@ -1,14 +1,14 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { DatabaseSync } from 'node:sqlite';
 import { setMarketplaceReceiveGrant, withUnchangedMarketplaceWalletSetup } from '@attocash/cli/internal-marketplace';
-import { loadConfiguration, withNanoReceivePermission, setNanoReceiveGrant } from '@attocash/atto-marketplace-nano-adapter';
+import { loadConfiguration, withNanoReceivePermission, setNanoReceiveGrant, type NanoWalletConfiguration } from '@attocash/atto-marketplace-nano-adapter';
 import { z } from 'zod';
 import { attoNetworks, xnoFundingNetworks } from './asset-network.js';
 import { isControllerAddress } from './marketplace-validation.js';
 import { assertWalletDirectory, MarketplaceProfileStore, ProfileError, type MarketplaceProfile } from './profile-store.js';
 import { validateWalletPath } from './private-directory.js';
-import type { inspectWallet } from './earnings-review.js';
-import { restrictPreferencesAccess, walletMetadataFrom, type WalletSelection } from './wallet-preferences.js';
+import type { Context, Review } from './earnings-review.js';
+import { restrictPreferencesAccess, walletMetadataFrom } from './wallet-preferences.js';
 import { requireSetupTerminal } from './terminal-input.js';
 import type { WalletAsset, WalletRequest } from './wallet-host.js';
 
@@ -48,13 +48,12 @@ export function readEarningWallet(home: string, profile: MarketplaceProfile, ass
   if (!db) return undefined;
   try {
     restrictPreferencesAccess(db, 'earning_wallets');
-    return earningFrom(db, profile, asset, address);
+    return hasTable(db) ? earningFrom(db, profile, asset, address) : undefined;
   } catch { throw unavailable(); }
   finally { db.close(); }
 }
 
 function earningFrom(db: DatabaseSync, profile: MarketplaceProfile, asset: WalletAsset, address?: string) {
-  if (!hasTable(db)) return undefined;
   const rows = db.prepare(`SELECT address, directory, wallet_index, network FROM earning_wallets
     WHERE ${scope} AND ${address === undefined ? 'selected=1' : 'address=?'} LIMIT 2`)
     .all(profile.origin, profile.accountId, profile.id, asset, ...(address === undefined ? [] : [address]));
@@ -67,13 +66,12 @@ function earningFrom(db: DatabaseSync, profile: MarketplaceProfile, asset: Walle
   return wallet;
 }
 
-export async function saveEarningWallet(home: string, profile: MarketplaceProfile, wallet: EarningWallet,
-  enabled: boolean, terminalConfirmed: true, review: {
-    selected: EarningWallet | undefined; payer: WalletSelection | undefined;
-    destination: Awaited<ReturnType<typeof inspectWallet>>;
-  }): Promise<void> {
+export async function saveEarningWallet({home, profile}: Pick<Context, 'home' | 'profile'>, review: Review,
+  {enabled, terminalConfirmed}: {enabled: boolean; terminalConfirmed: true}): Promise<void> {
   requireSetupTerminal();
   if (terminalConfirmed !== true || typeof enabled !== 'boolean') throw new ProfileError('TERMINAL_REQUIRED', 'Confirm receive access in the local terminal.');
+  if (!review.destination) throw unavailable();
+  const {wallet, native, receive, access} = review.destination;
   checkWallet(wallet);
   assertWalletDirectory(wallet.directory);
   const { asset, directory, index, address, network } = wallet;
@@ -86,14 +84,13 @@ export async function saveEarningWallet(home: string, profile: MarketplaceProfil
     try {
       restrictPreferencesAccess(db, 'earning_wallets');
       db.exec('BEGIN IMMEDIATE');
+      if (!hasTable(db)) db.exec(schema);
       // BEGIN IMMEDIATE excludes another terminal changing either selection until commit.
       if (!isDeepStrictEqual(review.selected, earningFrom(db,profile,asset))
         || !isDeepStrictEqual(review.payer, walletMetadataFrom(db))
-        || !isDeepStrictEqual(review.destination.wallet, wallet)
         || (!enabled && !isDeepStrictEqual(wallet, earningFrom(db,profile,asset,address)))) {
         throw new ProfileError('WALLET_CONFIGURATION_CHANGED', 'The wallet selection changed during approval. Review it again.');
       }
-      if (!hasTable(db)) db.exec(schema);
       // Keep previous addresses reachable for frozen work. Revoking a historical
       // grant must not select that wallet again.
       if (enabled) {
@@ -109,8 +106,7 @@ export async function saveEarningWallet(home: string, profile: MarketplaceProfil
     } finally { db.close(); }
   }
 
-  const native = review.destination.native;
-  const selectionOnly = enabled && review.destination.receive;
+  const selectionOnly = enabled && receive;
   if (asset === 'ATTO' && native.atto) {
     if (selectionOnly) {
       await withUnchangedMarketplaceWalletSetup({...grant,expected:native.atto}, async () => saveSelection());
@@ -124,7 +120,7 @@ export async function saveEarningWallet(home: string, profile: MarketplaceProfil
         saveSelection();
       });
     } else {
-      setNanoReceiveGrant({...grant,expected:{config:native.nano,receive:review.destination.receive,explicit:review.destination.access.explicitReceiveGrant}}, saveSelection);
+      setNanoReceiveGrant({...grant,expected:{config:native.nano,receive,explicit:access.explicitReceiveGrant}}, saveSelection);
     }
   } else throw unavailable();
 }
@@ -161,6 +157,12 @@ export function earningTarget(env: NodeJS.ProcessEnv, asset: WalletAsset): z.inf
       || (target.index !== undefined && !target.address)) throw unavailable();
     return target;
   } catch { throw unavailable(); }
+}
+
+export function matchesNanoTarget(config: NanoWalletConfiguration, target: Omit<z.infer<typeof pin>, 'asset'>) {
+  return config.origin === target.origin && config.audience === target.audience
+    && (target.address === undefined || config.sourceAddress === target.address)
+    && (target.index === undefined || (config.derivationIndex === target.index && config.network === target.network));
 }
 
 export function requireBundledHost(env: NodeJS.ProcessEnv) {

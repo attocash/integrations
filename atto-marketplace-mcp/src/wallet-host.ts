@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { createApplication, type ApplicationSession } from '@attocash/cli/core';
 import { createInternalMarketplaceWalletApplication, inspectReceivingStatus, readMarketplaceAttoAccount } from '@attocash/cli/internal-marketplace';
 import { dispatchNanoOperation, loadConfiguration, defaultDataDirectory, nanoReceiveAllowed, type NanoWorkProvider } from '@attocash/atto-marketplace-nano-adapter';
-import { checkEarningOperation } from './earning-wallet.js';
+import { checkEarningOperation, matchesNanoTarget } from './earning-wallet.js';
 import { nanoWorkMethod, nanoWorkResult, usesMarketplaceWork } from './nano-work.js';
 import { selectedAttoWallet } from './wallet-access.js';
 import { canonicalWalletDestination, normalizeWalletResult, publicWalletIdentity } from './wallet-results.js';
@@ -54,11 +54,7 @@ export async function executeWalletRequest(request: WalletRequest, env: NodeJS.P
       }
       throw error;
     }
-    if ((target && (target.origin !== configuration.origin || target.audience !== configuration.audience))
-      || (target?.address !== undefined && target.address !== configuration.sourceAddress)
-      || (target?.index !== undefined && (target.index !== configuration.derivationIndex || target.network !== configuration.network))) {
-      throw walletError('WALLET_SETUP_REQUIRED');
-    }
+    if (target && !matchesNanoTarget(configuration, target)) throw walletError('WALLET_SETUP_REQUIRED');
     // Only identity exposes permissions. The native wallet checks receive authority
     // after looking up any signed candidate for this account and incoming SEND.
     const identity = publicWalletIdentity({asset:'XNO',network:configuration.network,address:configuration.sourceAddress,

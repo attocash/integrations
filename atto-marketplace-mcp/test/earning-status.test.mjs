@@ -77,8 +77,8 @@ test('a replaced payout leaves the original worker wallet available for checking
     t.after(() => saved ? Object.defineProperty(stream, 'isTTY', saved) : delete stream.isTTY);
   }
   const wallet = index => ({asset,network,directory:f.directory,index,address:f.addresses[index].address});
-  const grant = async (index,enable) => saveEarningWallet(home,profile,wallet(index),enable,true,
-    await localReview({home,profile,asset,env:{}},wallet(index)));
+  const ctx = {home,profile,asset,env:{}};
+  const grant = async (index,enabled) => saveEarningWallet(ctx,await localReview(ctx,wallet(index)),{enabled,terminalConfirmed:true});
   await grant(1,true);
   await grant(0,true);
   // A remote change can restore the historical address without changing the last local selection.
@@ -188,7 +188,7 @@ test('ATTO approval and host use the same receive authority when an override sel
   const review=await localReview({home,env,profile,asset},wallet);
   assert.equal(review.destination.receive,true);
   assert.equal(review.destination.access.marketplacePayments,false);
-  await saveEarningWallet(home,profile,wallet,true,true,review);
+  await saveEarningWallet({home,profile},review,{enabled:true,terminalConfirmed:true});
   const target=earningWalletEnvironment(managedWalletEnvironment(home,env),profile,asset,wallet.address);
   const read=()=>executeWalletRequest({asset,operation:'identity.list',input:{}},target);
   assert.equal((await read()).permissions.receive,true);

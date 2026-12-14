@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { inspectEarningReceipt } from '../earning-receipt.js';
 import type { EarningWallet } from '../earning-wallet.js';
-import { localWallet, readiness } from '../earning-readiness.js';
+import { localWallet, payoutReadiness, readiness } from '../earning-readiness.js';
 import { readEarnings, workReference } from '../earnings-api.js';
 import { marketplaceCommand, shellQuote } from '../shell-quote.js';
 import { asset, type ToolContext } from './common.js';
@@ -16,14 +16,12 @@ export function registerEarningTools(context: ToolContext): void {
       const work = args.work as z.infer<typeof workReference> | undefined;
       const result = await readEarnings(context.api, context.profile, asset, work, signal);
       const { network, address, source, earning } = result;
-      // A clear or a change from another device can restore a payer or a historical recipient.
-      const selected = (address && localWallet(context, asset, address)) || localWallet(context, asset);
-      const status = readiness(selected, address, network);
+      const {selected, receiving: status, ready} = payoutReadiness(context, result);
       const current = {
         asset, network, address: address ?? null, source, status, wallet: selected?.info ?? null,
         ...(context.walletEnv.MARKETPLACE_MCP_WALLET_HOST_COMMAND ? {
           notice: 'Earnings require the bundled wallet host. Use a separate local session without the custom wallet host to inspect or receive.',
-        } : status !== 'READY' && status !== 'BACKGROUND_RUNNING' && (context.profile.authMode === 'controller-session' || address) && {
+        } : !ready && (context.profile.authMode === 'controller-session' || address) && {
           setupCommand: `${marketplaceCommand} earnings setup --asset ${asset} --home ${shellQuote(context.profiles.home)} --profile ${shellQuote(context.profileId)}`
             + (context.profile.authMode === 'scoped-api-key' ? ' --wallet-dir /absolute/path/to/existing/wallet' : ''),
           ...(context.profile.authMode === 'scoped-api-key' && asset === 'ATTO' && {

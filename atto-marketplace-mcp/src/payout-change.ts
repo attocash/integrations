@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { createApprovalRequest, verifyTypedSignature } from './approval-files.js';
 import { signApprovedRequest } from './approval-terminal.js';
@@ -57,7 +58,8 @@ export async function currentPayout(api: MarketplaceApiClient, asset: Asset): Pr
 }
 
 // Separate from login, credential and identity-link handoffs. A unique state per write fences concurrent terminals.
-export function payoutJournal(store: MarketplaceProfileStore, profile: MarketplaceProfile, asset: Asset, clear: boolean) {
+export function payoutJournal(store: MarketplaceProfileStore, profile: MarketplaceProfile, before: Payout, clear: boolean) {
+  const {asset} = before;
   const key = mutationHash(['payout',profile.id,profile.origin,profile.audience,profile.accountId,profile.identityId,
     profile.controllerNetwork,profile.controllerAddress,profile.controllerIndex,asset,clear]);
   const handle = key.slice(0,32);
@@ -69,24 +71,55 @@ export function payoutJournal(store: MarketplaceProfileStore, profile: Marketpla
   if (saved && (saved.kind !== 'PAYOUT' || saved.requestHash !== key)) throw invalid();
   let state = saved?.state, privatePayload = saved?.privatePayload;
   const payload = saved && JSON.parse(saved.privatePayload);
-  const change = payload ? pending.parse(payload) : undefined;
-  if (change && (change.before.asset !== asset || clear !== (change.wallet === null))) throw invalid();
+  const prior = payload ? pending.parse(payload) : undefined;
+  if (prior && (prior.before.asset !== asset || clear !== (prior.wallet === null))) throw invalid();
+  function save(next: Change | null) {
+    const updated = randomUUID();
+    const json = JSON.stringify(next);
+    if (!state) store.putHandoff(profile.id, handle, 'PAYOUT', key, updated, json, 0);
+    else if (!store.claimHandoff(profile.id, handle, state, updated, json)) throw changed();
+    state = updated;
+    privatePayload = json;
+  }
+
   return {
-    change,
+    prior,
+    save,
     check() {
       if (!state) return;
       const current = store.getHandoff(profile.id, handle);
       if (current.state !== state || current.privatePayload !== privatePayload || current.requestHash !== key) throw changed();
     },
-    save(next: Change | null) {
-      const updated = randomUUID();
-      const json = JSON.stringify(next);
-      if (!state) store.putHandoff(profile.id, handle, 'PAYOUT', key, updated, json, 0);
-      else if (!store.claimHandoff(profile.id, handle, state, updated, json)) throw changed();
-      state = updated;
-      privatePayload = json;
+    async prepare(api: MarketplaceApiClient, controller: EarningWallet, wallet: EarningWallet | null, nanoIntent?: Change['nanoIntent']) {
+      const authorizingNetwork = proofNetwork(controller);
+      const next: Change = prior && !prior.signed && prior.authorizingNetwork === authorizingNetwork
+        && isDeepStrictEqual(prior.wallet,wallet) && isDeepStrictEqual(prior.before,before) && !proofsExpired(prior)
+        ? {...prior} : {requestId:randomUUID(),before,wallet,authorizingNetwork};
+      // Claim the request ID and original Nano provisioning intent before any network call.
+      if (nanoIntent) next.nanoIntent = nanoIntent;
+      save(next);
+      const issuing = !next.proofs;
+      try {
+        next.proofs ??= await issueChange(api,next);
+        const approvals = payoutApprovals(profile,next);
+        if (issuing) save(next);
+        return {controller, ...approvals};
+      } catch (error) {
+        if (issuing && (definitive(error) || error instanceof ProfileError)) save(null);
+        throw error;
+      }
     },
   };
+}
+
+export function proofsExpired(change: Change) {
+  return [change.proofs?.authorizingProof,change.proofs?.destinationProof]
+    .some(proof => proof && Date.parse(proof.expiresAt) <= Date.now());
+}
+
+export function definitive(error: unknown) {
+  return error instanceof MarketplaceApiError
+    && (error.code === 'PAYOUT_PROOF_REJECTED' || [400,409,410,422].includes(error.httpStatus ?? 0));
 }
 
 // An expired, unconsumed proof and an expired session both use HTTP 401.
@@ -100,7 +133,7 @@ async function post(api: MarketplaceApiClient, url: string, body: unknown, statu
   throw new MarketplaceApiError('AUTHORIZATION_DENIED', 'Marketplace denied access to payouts for this controller session.', 401);
 }
 
-export async function issueChange(api: MarketplaceApiClient, change: Change) {
+async function issueChange(api: MarketplaceApiClient, change: Change) {
   const {requestId, before, wallet} = change;
   const response = await post(api,path(before.asset) + '/changes',
     {requestId, expectedRevision:before.revision, address:wallet?.address ?? null}, [200,201]);
@@ -128,15 +161,16 @@ export function payoutApprovals(profile: MarketplaceProfile, change: Change, all
     action:{...action, role:'DESTINATION'}, challenge:proofs.destinationProof, controllerNetwork:before.asset === 'ATTO' ? 'ATTO' : 'NANO',
     controllerAddress:wallet.address, controllerIndex:wallet.index,
   }), {nativeNetwork:proofNetwork(wallet), allowExpired}) : undefined;
-  return {authorizer, destination};
+  return {change, authorizer, destination};
 }
 
-export function proofNetwork(wallet: EarningWallet) {
+function proofNetwork(wallet: EarningWallet) {
   return wallet.asset === 'ATTO' ? 'live' : wallet.network;
 }
 
-export async function signChange(pair: ReturnType<typeof payoutApprovals>, change: Change, controller: EarningWallet, check: () => Promise<void>) {
-  const {authorizer, destination} = pair;
+type PreparedChange = ReturnType<typeof payoutApprovals> & {controller: EarningWallet};
+
+export async function signChange({controller,change,authorizer,destination}: PreparedChange, check: () => Promise<void>) {
   const authorizing = await signApprovedRequest(authorizer, {directory:controller.directory, network:proofNetwork(controller)});
   await check();
   if (!destination || !change.wallet) return {authorizing};
@@ -145,8 +179,8 @@ export async function signChange(pair: ReturnType<typeof payoutApprovals>, chang
   return {authorizing, destination:signature};
 }
 
-export async function completeChange(api: MarketplaceApiClient, pair: ReturnType<typeof payoutApprovals>, change: Change, check: () => void | Promise<void>) {
-  const {authorizer, destination} = pair;
+export async function completeChange(api: MarketplaceApiClient, pair: ReturnType<typeof payoutApprovals>, check: () => Promise<void>) {
+  const {change, authorizer, destination} = pair;
   const {signed, before, wallet} = change;
   if (!signed || Boolean(signed.destination) !== Boolean(destination)) throw invalid();
   await verifyTypedSignature(authorizer, signed.authorizing);
