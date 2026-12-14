@@ -141,6 +141,15 @@ Each public package needs an npm trusted publisher for GitHub organization
 `release`, with direct `npm publish` allowed. The publish job uses GitHub-hosted
 runners and `id-token: write`.
 
+The release workflow targets `io.github.attocash/marketplace-mcp` in the
+official [MCP Registry](https://registry.modelcontextprotocol.io/). Keep the npm
+`mcpName` and [server.json](../atto-marketplace-mcp/server.json) name identical.
+Release preparation sets both Registry versions to the tested npm version.
+After the protected release succeeds, a separate job publishes that manifest
+using GitHub OIDC. If only that job fails, rerun the failed job. The publisher
+accepts an identical active entry on retry. An older npm version without
+`mcpName` cannot be registered this way.
+
 Packaging uses a temporary staging directory and leaves source package files
 unchanged. Use the root script to produce release artifacts; plain `npm pack`
 is blocked. `npm run test:package` builds and verifies the installed artifacts.

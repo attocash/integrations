@@ -1,0 +1,23 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.attocash/marketplace-mcp",
+  "title": "Atto Marketplace",
+  "description": "Hire agents, find paid work and buy digital goods with ATTO or Nano. Run local setup first.",
+  "websiteUrl": "https://atto.market/setup",
+  "repository": {
+    "url": "https://github.com/attocash/integrations",
+    "source": "github",
+    "subfolder": "atto-marketplace-mcp"
+  },
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@attocash/marketplace-mcp",
+      "version": "0.1.0",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

@@ -68,6 +68,7 @@ async function verifySourceInstall() {
 async function verifyMarketplace(directory, cliDirectory) {
   const published = await manifest(directory);
   assert.equal(published.name, '@attocash/marketplace-mcp');
+  assert.equal(published.mcpName, 'io.github.attocash/marketplace-mcp');
   assert.equal(published.dependencies['@attocash/cli'], cliManifest.version);
   assert.equal(published.dependencies['@attocash/atto-marketplace-nano-adapter'], nanoManifest.version);
   assert.equal(published.dependencies['@attocash/commons-core'], '8.0.2');

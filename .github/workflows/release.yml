@@ -94,6 +94,7 @@ jobs:
           mv "./attocash-cli-$RELEASE_VERSION.tgz" artifacts/
           mv "./attocash-mcp-$RELEASE_VERSION.tgz" artifacts/
           mv "./attocash-marketplace-mcp-$RELEASE_VERSION.tgz" artifacts/
+          cp atto-marketplace-mcp/server.json artifacts/
       - uses: actions/upload-artifact@v4
         with:
           name: atto-release-packages
@@ -204,3 +205,30 @@ jobs:
               ...context.repo, release_id: Number(process.env.RELEASE_ID),
               draft: false, make_latest: 'legacy',
             });
+
+  registry:
+    name: Publish Atto Marketplace to the official MCP Registry
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: atto-release-packages
+          path: artifacts
+      - name: Verify the pinned Linux x64 MCP publisher
+        env:
+          PUBLISHER_VERSION: v1.8.31
+          PUBLISHER_SHA256: ad97f2a32da996c6844e8c3d2b93973a6b1970cb5353cf902c94f7283877c88f
+        run: |
+          archive=mcp-publisher_linux_amd64.tar.gz
+          curl -fsSL --retry 3 -o "$archive" "https://github.com/modelcontextprotocol/registry/releases/download/$PUBLISHER_VERSION/$archive"
+          echo "$PUBLISHER_SHA256  $archive" | sha256sum --check
+          tar -xzf "$archive" mcp-publisher
+      - name: Publish the released npm version with GitHub OIDC
+        run: |
+          ./mcp-publisher wait-for-npm --timeout 5m artifacts/server.json
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish --skip-existing artifacts/server.json
