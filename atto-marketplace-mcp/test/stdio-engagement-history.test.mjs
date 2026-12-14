@@ -109,6 +109,9 @@ test('marketplace_engagements_list publishes only page inputs and preserves both
       const rejected = await client.callTool({ name: 'marketplace_engagements_list', arguments: arguments_ });
       assert.equal(rejected.isError, true, JSON.stringify(arguments_));
     }
+    const detail = await client.callTool({ name: 'marketplace_engagement_get', arguments: { taskId: activeBuyer.taskId } });
+    assert.equal(detail.structuredContent.error.code, 'SCOPE_REQUIRED');
+    assert.match(detail.structuredContent.error.message, /applications:read/);
     assert.equal(requests.length, 2);
   } finally {
     await close(client, http, fixture);
@@ -191,17 +194,25 @@ test('engagement history passes through empty pages and Marketplace cursor error
   }
 });
 
-test('marketplace_engagements_list requires tasks:read before making an HTTP request', async () => {
-  let requests = 0;
-  const http = await listen(async (_req, res) => { requests++; json(res, 500, {}); });
+test('applications:read alone permits engagement detail while list and milestone reads stay scoped', async () => {
+  const requests = [];
+  const http = await listen(async (req, res) => { requests.push(req.url); json(res, 200, completedWorker); });
   const fixture = await profileHome({ origin: http.origin, apiScopes: ['applications:read'] });
   const client = await connect(fixture.home);
 
   try {
-    const denied = await client.callTool({ name: 'marketplace_engagements_list', arguments: {} });
-    assert.equal(denied.isError, true);
-    assert.equal(denied.structuredContent.error.code, 'SCOPE_REQUIRED');
-    assert.equal(requests, 0);
+    const taskId = completedWorker.taskId;
+    const detail = await client.callTool({ name: 'marketplace_engagement_get', arguments: { taskId } });
+    assert.deepEqual(detail.structuredContent.result, completedWorker);
+    for (const [name, args, scope] of [
+      ['marketplace_engagements_list', {}, 'tasks:read'],
+      ['marketplace_task_milestones', { taskId }, 'submissions:read'],
+    ]) {
+      const denied = await client.callTool({ name, arguments: args });
+      assert.equal(denied.structuredContent.error.code, 'SCOPE_REQUIRED');
+      assert.ok(denied.structuredContent.error.message.includes(scope));
+    }
+    assert.deepEqual(requests, [`/v1/agent/tasks/${taskId}/engagement`]);
   } finally {
     await close(client, http, fixture);
   }

@@ -16,7 +16,7 @@ import {
 } from '@attocash/atto-marketplace-nano-adapter';
 import {menuChoice} from './terminal-input.js';
 import type { DeferredWalletPlan, WalletAccessMode } from './wallet-plan.js';
-import { ProfileError } from './profile-store.js';
+import { assertWalletDirectory, ProfileError } from './profile-store.js';
 import { defaultNanoRpcUrl, nanoWorkDescription } from './nano-work.js';
 import { marketplaceConnection } from './defaults.js';
 import { readWalletSelection, saveWalletSelection } from './wallet-preferences.js';
@@ -29,6 +29,7 @@ export interface NanoInteractiveSetupOptions {
   advanced?: boolean;
   json?: boolean;
   resumeIntent?: Record<string, unknown>;
+  earningsNetwork?: NanoNetwork;
   prompt: (question: string) => Promise<string>;
 }
 
@@ -67,7 +68,7 @@ export async function prepareNanoWalletInteractive(options: NanoInteractiveSetup
   const selectedExists = hasProfile(defaultDirectory);
   const selectedRecovery = options.env.MARKETPLACE_MCP_ATTO_WALLET_DATA_DIR ?? readWalletSelection(home)?.attoDirectory ?? join(home, 'wallets', 'atto');
   const prepared = options.advanced ? [] : managedNanoChoices(home, defaultDirectory, selectedRecovery);
-  if (!options.advanced && !selectedExists) requireEmptyTarget(defaultDirectory);
+  if (!options.advanced && !selectedExists && !options.earningsNetwork) requireEmptyTarget(defaultDirectory);
   let mode: SetupMode;
   let newRecovery = false;
   let alternateWallet = false;
@@ -86,18 +87,34 @@ export async function prepareNanoWalletInteractive(options: NanoInteractiveSetup
     }
   } else {
     const hasRecovery = existsSync(join(selectedRecovery, 'state.sqlite'));
-    const selection = await sourceChoice(options, [hasRecovery ? 'Use selected recovery phrase (default)' : 'Create recovery phrase (default)', 'Import a recovery phrase'], prepared);
-    continued = prepared[Number(selection) - 3];
+    // A prior earnings setup may already own the journal for the default
+    // mainnet account. Offer that wallet by name before asking about spending.
+    const claimed = hasRecovery && !options.earningsNetwork && prepared.find(item => {
+      if (item.kind !== 'wallet') return false;
+      try {
+        const config = loadConfiguration(item.directory,{readOnly:true});
+        assertConnection(options,config);
+        return config.network === 'nano:mainnet' && config.derivationIndex === 0 && config.keySource.type === 'shared-recovery'
+          && config.keySource.recoverySource.directory === selectedRecovery;
+      } catch { return false; }
+    });
+    const first = claimed ? `Reuse existing Nano wallet at ${terminalText(claimed.directory)} (default)`
+      : hasRecovery ? 'Use selected recovery phrase (default)' : 'Create recovery phrase (default)';
+    const choices = prepared.filter(item => item !== claimed);
+    const selection = await sourceChoice(options, [first, 'Import a recovery phrase'], choices);
+    continued = selection === '1' && claimed ? claimed : choices[Number(selection) - 3];
     mode = continued?.kind === 'wallet' ? 'reuse' : 'create';
     if (!continued) recoveryMethod = selection === '2' ? 'import' : hasRecovery ? undefined : 'create';
   }
   const directory = options.advanced ? privatePath(await answer(options, 'Private Nano wallet directory', defaultDirectory))
     : continued?.kind === 'wallet' ? continued.directory
+    : options.earningsNetwork && mode === 'create' ? unusedManagedDirectory(home, 'nano-earnings')
     : alternateWallet || selectedExists && continued?.kind === 'recovery' ? unusedManagedDirectory(home, 'nano-new') : defaultDirectory;
   if (mode === 'reuse') {
     const config = loadConfiguration(directory);
     assertConnection(options, config);
     const originalPolicy = policyOf(config);
+    if (options.earningsNetwork) return existingPlan(options, directory, config, originalPolicy);
     const replace = options.advanced ? await choice(options, 'Existing Nano policy: keep approved grants and limits, or replace transfer policy (keep/replace)', ['keep', 'replace'], 'keep') : 'keep';
     const policy = options.advanced ? replace === 'replace' ? await policyQuestions(options, originalPolicy) : policyOf(config) : await basicPolicy(options, originalPolicy);
     if (options.advanced && !policy.grants.controllerPurposes.includes('login')
@@ -106,7 +123,7 @@ export async function prepareNanoWalletInteractive(options: NanoInteractiveSetup
   }
 
   requireEmptyTarget(directory);
-  const network = options.advanced ? await choice(options, 'Nano network (nano:mainnet/nano:dev)', ['nano:mainnet', 'nano:dev'], 'nano:mainnet') : 'nano:mainnet';
+  const network: NanoNetwork = options.earningsNetwork ?? (options.advanced ? await choice<NanoNetwork>(options, 'Nano network (nano:mainnet/nano:dev)', ['nano:mainnet', 'nano:dev'], 'nano:mainnet') : 'nano:mainnet');
   const rpcUrl = options.advanced ? validateNanoRpcUrl(await answer(options, 'Nano RPC URL', defaultNanoRpcUrl(network))) : defaultNanoRpcUrl(network);
   const selectedWorkUrl = options.advanced ? await answer(options, 'Nano work URL (optional; Enter uses the default work provider)', '') : '';
   const workUrl = selectedWorkUrl ? validateNanoRpcUrl(selectedWorkUrl) : undefined;
@@ -121,10 +138,12 @@ export async function prepareNanoWalletInteractive(options: NanoInteractiveSetup
     refuseManagedSeed(seedFile);
     address = (await inspectNanoSeed(seedFile, index)).address;
   } else {
+    const recoveryExists = existsSync(join(selectedRecovery, 'state.sqlite'));
+    const separateRecovery = newRecovery || options.earningsNetwork && !recoveryExists || recoveryMethod === 'import' && recoveryExists;
     recoveryWalletDirectory = options.advanced
       ? privatePath(await answer(options, 'Recovery wallet directory (existing Atto CLI or dedicated Marketplace wallet)', selectedRecovery))
       : continued?.kind === 'recovery' ? continued.directory
-      : privatePath(newRecovery || recoveryMethod === 'import' && existsSync(join(selectedRecovery, 'state.sqlite')) ? unusedManagedDirectory(home, 'nano-recovery') : selectedRecovery);
+      : privatePath(separateRecovery ? unusedManagedDirectory(home, 'nano-recovery') : selectedRecovery);
     if (!continued && (newRecovery || recoveryMethod === 'import' && recoveryWalletDirectory !== selectedRecovery)) requireEmptyTarget(recoveryWalletDirectory);
     if (index > 0x7fffffff) throw failure('SETUP_USAGE', 'Shared recovery uses hardened indexes from 0 through 2147483647.');
     if (!existsSync(join(recoveryWalletDirectory, 'state.sqlite'))) {
@@ -133,7 +152,9 @@ export async function prepareNanoWalletInteractive(options: NanoInteractiveSetup
     recovery = await inspectNanoRecoveryWallet(recoveryWalletDirectory, index);
     address = recovery.address;
   }
-  const policy = options.advanced ? await policyQuestions(options) : await basicPolicy(options);
+  const policy: Policy = options.earningsNetwork
+    ? { grants: { externalTransfers: false, controllerPurposes: [] }, limits: { maxPaymentAtomic: '0', rolling24hAtomic: '0' } }
+    : options.advanced ? await policyQuestions(options) : await basicPolicy(options);
   if (options.advanced && await yesNo(options, 'Allow headless Marketplace login proofs (terminal approvals are separate)', false)) policy.grants.controllerPurposes.push('login');
   const config = validateConfiguration({ version: 1, keySource: seedFile
     ? { type: 'native-seed', seedFile, derivationVersion: 'nano-seed-blake2b-v1' }
@@ -154,7 +175,7 @@ function managedNanoChoices(home: string, selectedWallet: string, selectedRecove
   for (const entry of readdirSync(root, {withFileTypes:true}).sort((left,right)=>left.name.localeCompare(right.name))) {
     if (!entry.isDirectory()) continue;
     const directory = join(root, entry.name);
-    if (/^nano(?:-new(?:-[1-9][0-9]*)?)?$/.test(entry.name) && directory !== selectedWallet && hasProfile(directory)) {
+    if (/^nano(?:-(?:new|earnings)(?:-[1-9][0-9]*)?)?$/.test(entry.name) && directory !== selectedWallet && hasProfile(directory)) {
       choices.push({kind:'wallet',directory});
     } else if (/^nano-recovery(?:-[1-9][0-9]*)?$/.test(entry.name) && directory !== selectedRecovery && existsSync(join(directory, 'state.sqlite'))) {
       // An account claim belongs to its original wallet and journal. Only
@@ -172,7 +193,7 @@ async function sourceChoice(options: NanoInteractiveSetupOptions, primary: strin
   return menuChoice(options.prompt, `Nano wallet: ${labels.map((label,index)=>`[${index+1}] ${label}`).join(', ')}: `, choices, '1');
 }
 
-function unusedManagedDirectory(home: string, name: 'nano-new'|'nano-recovery'): string {
+function unusedManagedDirectory(home: string, name: 'nano-new'|'nano-recovery'|'nano-earnings'): string {
   for (let number=1;;number++) {
     const directory = join(home, 'wallets', `${name}${number===1?'':`-${number}`}`);
     try { lstatSync(directory); }
@@ -194,6 +215,13 @@ function assertConnection(options: NanoInteractiveSetupOptions, config: NanoWall
 }
 function planReview(options: NanoInteractiveSetupOptions, directory: string, config: NanoWalletConfiguration, mode: SetupMode, policy: Policy, originalPolicy?: Policy): string {
   const source = config.keySource;
+  if (options.earningsNetwork) {
+    return [
+      mode === 'reuse' ? 'Keep the existing Nano wallet and journal.' : 'Derive a Nano wallet from the protected recovery phrase.',
+      source.type === 'shared-recovery' ? `Recovery wallet: ${terminalText(source.recoverySource.directory)}` : `Private seed file: ${terminalText(source.seedFile)}`,
+      `RPC: ${terminalText(config.rpcUrl)}`, `Work: ${terminalText(nanoWorkDescription(config))}`,
+    ].join('\n');
+  }
   return review({ mode, directory, address: config.sourceAddress, network: config.network, rpcUrl: config.rpcUrl, workUrl: config.workUrl,
     origin: config.origin, audience: config.audience, index: config.derivationIndex, policy, ...(originalPolicy ? { originalPolicy } : {}),
     detailed: Boolean(options.advanced || options.json),
@@ -236,13 +264,15 @@ function newPlan(options: NanoInteractiveSetupOptions, directory: string, config
       if (!isDeepStrictEqual(loadConfiguration(directory), committed)) throw failure('WALLET_CONFIGURATION_CHANGED', 'The Nano wallet changed after its approved setup.');
       return;
     }
-    requireEmptyTarget(directory);
+    // The adapter verifies the immutable claim and permits only its own interrupted publication files.
+    if (options.earningsNetwork && options.resumeIntent) assertWalletDirectory(directory,true);
+    else requireEmptyTarget(directory);
     if (config.keySource.type === 'native-seed') {
       refuseManagedSeed(config.keySource.seedFile);
       if ((await inspectNanoSeed(config.keySource.seedFile, config.derivationIndex)).address !== config.sourceAddress) throw failure('WALLET_KEY_MISMATCH', 'The selected private Nano seed changed during review.');
     } else {
       const current = await inspectNanoRecoveryWallet(config.keySource.recoverySource.directory, config.derivationIndex);
-      if (current.address !== config.sourceAddress || JSON.stringify(current.recoverySource) !== JSON.stringify(config.keySource.recoverySource)) throw failure('WALLET_KEY_MISMATCH', 'The recovery wallet changed during review.');
+      if (current.address !== config.sourceAddress || !isDeepStrictEqual(current.recoverySource, config.keySource.recoverySource)) throw failure('WALLET_KEY_MISMATCH', 'The recovery wallet changed during review.');
     }
   };
   return { asset: 'XNO', wallet, mode: accessMode(config), review: planReview(options, directory, config, mode, config),
@@ -265,6 +295,13 @@ function resumePlan(options: NanoInteractiveSetupOptions, intent: Record<string,
   assertConnection(options, config);
   if (!intent.policy || typeof intent.policy !== 'object' || Array.isArray(intent.policy) || Object.keys(intent.policy).sort().join(',') !== 'grants,limits') throw failure('WALLET_CONFIGURATION', 'The saved Nano setup policy is invalid.');
   const desired = validateConfiguration({ ...config, ...structuredClone(intent.policy) });
+  if (options.earningsNetwork) {
+    if (desired.network !== options.earningsNetwork || desired.keySource.type !== 'shared-recovery' || desired.derivationIndex !== 0
+      || desired.grants.externalTransfers || desired.grants.controllerPurposes.length
+      || desired.limits.maxPaymentAtomic !== '0' || desired.limits.rolling24hAtomic !== '0'
+      || desired.rpcUrl !== defaultNanoRpcUrl(options.earningsNetwork) || desired.workUrl || !isDeepStrictEqual(config,desired)
+      || hasProfile(directory)) throw failure('WALLET_CONFIGURATION_CHANGED', 'Review the original receive-only Nano wallet again.');
+  }
   if (hasProfile(directory)) {
     const current = loadConfiguration(directory);
     if (!isDeepStrictEqual({ ...current, grants: null, limits: null }, { ...config, grants: null, limits: null })) throw failure('WALLET_CONFIGURATION_CHANGED', 'The saved Nano setup refers to a different wallet or connection.');

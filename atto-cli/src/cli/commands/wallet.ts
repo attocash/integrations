@@ -1,6 +1,9 @@
 import { AttoError } from '../../domain/errors.js';
 import { readMarketplaceProofApprovalRequest, writeMarketplaceProofApprovalResponse } from '../../marketplace/approval-files.js';
 import { formatMarketplaceApprovalPreview } from '../../marketplace/approval-preview.js';
+import { inspectMarketplaceWalletSetup, setMarketplaceReceiveGrant } from '../../marketplace/wallet-setup.js';
+import { inspectWalletProfile } from '../../storage/profiles.js';
+import { formatHumanResult } from '../output.js';
 import { hiddenPrompt, requireTerminal, showRecovery, terminalPrompt } from '../terminal.js';
 import { type CliContext, number } from './context.js';
 
@@ -91,8 +94,39 @@ export function registerWalletCommands(context: CliContext): void {
         if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
       });
     });
-  receiveCommand.command('status').description('Read detached receiver status').action(() => call('wallet_status'));
+  receiveCommand.command('status').description('Inspect detached receiving and explicit MCP receive grants on this network').action(() => call('wallet_status'));
   receiveCommand.command('stop').description('Request detached receiver shutdown').action(async () => output({ backgroundReceive: await app().stopBackgroundReceiver() }, 'wallet_receive'));
+
+  for (const action of ['grant', 'revoke'] as const) {
+    const enabled = action === 'grant';
+    receiveCommand.command(action).argument('<index>', 'Saved account index', number)
+      .description(enabled ? 'Allow MCP to receive at this index on this network without adding spending access'
+        : 'Remove this explicit MCP receive grant. Existing spend access still permits receiving')
+      .action(async index => {
+        requireTerminal();
+        const { directory } = inspectWalletProfile(program.opts().dataDir);
+        const expected = await inspectMarketplaceWalletSetup({ directory, index }).catch(error => {
+          if (error instanceof AttoError && error.code === 'MARKETPLACE_ADVANCED_SETUP_REQUIRED') {
+            throw new AttoError('ADDRESS_NOT_DERIVED', `No address is saved at index ${index}. Check this profile with atto address list.`
+              + (enabled ? ` To add that index, run atto address derive ${index} in the same profile.` : ''));
+          }
+          throw error;
+        });
+        const { address, network, access, pool, formattedLimits, settings, receiveIndexes } = expected;
+        const effectiveReceive = enabled || access === 'spend';
+        process.stderr.write(formatHumanResult({ directory, network, index, address, representative: settings.representative,
+          active: expected.addresses.find(account => account.index === index)!.active, autoReceive: settings.autoReceive,
+          currentReceiveGrant: receiveIndexes.includes(index), requestedReceiveGrant: enabled, mcpAccess: access,
+          paymentPool: pool.indexes, spendingLimits: formattedLimits, effectiveReceiveAfterChange: effectiveReceive }));
+        process.stderr.write('Spending and message signing stay unchanged. Automatic receiving also requires an active address and autoReceive.\n');
+        if (!enabled && access === 'spend') process.stderr.write('Existing spend access will still allow MCP to receive.\n');
+        if (await terminalPrompt(`Type ${action} to confirm this receive grant change: `) !== action) {
+          throw new AttoError('CANCELLED', 'Receive grant change cancelled.');
+        }
+        await setMarketplaceReceiveGrant({ directory, index, address, network, enabled, expected, terminalConfirmed: true });
+        output({ network, index, address, receiveGrant: enabled, effectiveReceive });
+      });
+  }
 
   const address = program.command('address').description('Manage mnemonic-derived public addresses');
   address.command('list').description('List all saved addresses and their activation state').action(() => call('address_list'));

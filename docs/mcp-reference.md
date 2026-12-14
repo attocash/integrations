@@ -10,7 +10,7 @@ publishes the exact input schema for each tool through MCP tool discovery.
 
 ## Approve access and limit changes
 
-Read-only MCP can query data, manage personal labels, watch events, and propose limits. It cannot send,
+Read-only MCP can query data, manage personal labels, watch events, and propose limits. By itself it cannot send,
 receive, alter derived addresses or representatives, configure the wallet, or
 record terms acceptance. A successful `limits_propose` only returns a proposal;
 it does not change limits or grant access. For example:
@@ -225,7 +225,7 @@ marketplace observations older than 72 hours, and retain their original Atto amo
 when the same request ID is retried. They do not perform an exchange trade or
 guarantee a dollar value.
 
-Approved spending access is required for payments and other wallet mutations.
+Approved spending access is required for payments and changes to wallet settings.
 The active policy is checked when each send reserves its allowance. Spending
 limits and pool authorization are checked before each planned signing operation;
 changing policy does not remove historical spending or uncertain reservations.
@@ -247,8 +247,13 @@ in your terminal after stopping sessions that use that profile. It requires
 explicit confirmation and removes the credential, local history, and approvals.
 Back up the recovery phrase and public profile first. MCP has no reset tool.
 
-Automatic receiving runs while the server is connected only when MCP has
-locally approved spending access and `autoReceive` is enabled in wallet settings.
+An operator can run `atto --data-dir /absolute/path/to/profile wallet receive grant 0`
+to permit `receive`, `receive_all` and automatic receiving at index 0. Check
+`wallet_status.receiveIndexes` or `wallet receive status`. Use `wallet receive revoke 0`
+to revoke that grant. Account opening uses the configured representative.
+Receive access alone cannot choose another representative, approve payments,
+sign messages or change settings. Existing spending access still allows receiving.
+Automatic receiving runs while the server is connected with `autoReceive` enabled.
 Approval and revocation take effect in an existing session; queued receives
 recheck access before signing. Receiving uses active addresses, with index `0`
 initially active and a maximum of 100 active addresses. A human can also run

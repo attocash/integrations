@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { payRequirement, paymentRequirement, reauthorizeRelay, relayDeadline } from '../direct-payments.js';
 import { mutate } from '../marketplace-mutation.js';
 import { uuid } from '../marketplace-results.js';
-import { originalRequestId, requestId, requireAccess, type ToolContext } from './common.js';
+import { paymentScopes, originalRequestId, requestId, requireAccess, type ToolContext } from './common.js';
 
 export function registerPaymentTools(context: ToolContext): void {
   const { register, api, profiles, profile, walletEnv, nanoWork } = context;
@@ -15,14 +15,14 @@ export function registerPaymentTools(context: ToolContext): void {
     requireAccess(profile, ['payments:read']);
     return paymentRequirement((await api.request(`/v1/agent/payments/${args.paymentId}`)).json, String(args.paymentId), profile.accountId);
   }, { readOnly: true }, true);
-  register('marketplace_payment_pay', 'Pay this immutable requirement using the selected wallet’s external-transfer grant and spending limits. The wallet signs and saves one native SEND. Marketplace retries queued durable relays with the same SEND. Retry the same paymentId after uncertainty and use marketplace_payment_get to check progress. VERIFIED means independently confirmed and paid.', { paymentId: uuid }, async args => {
-    requireAccess(profile, ['payments:read', 'payments:write']);
+  register('marketplace_payment_pay', 'Pay this immutable requirement using the selected wallet’s external-transfer grant and spending limits. Refunds require separate spending approval from the original recipient on the original network. For an externally paid refund, use marketplace_payment_evidence. The wallet signs and saves one native SEND. Marketplace retries queued durable relays with the same SEND. Retry the same paymentId after uncertainty and use marketplace_payment_get to check progress. VERIFIED means independently confirmed and paid.', { paymentId: uuid }, async args => {
+    requireAccess(profile, paymentScopes);
     return payRequirement({ api, profile, env: walletEnv, paymentId: String(args.paymentId), nanoWork });
   }, {}, true);
   register('marketplace_payment_relay_reauthorize', 'With explicit payer approval for this deadline, allow Marketplace to relay the same previously signed Nano x402 publication fee. Use the original requestId and transactionHash from marketplace_payment_get when relay.authorizationRequired is true. validUntil must be an exact UTC deadline within five minutes. Retry with identical arguments after uncertainty. Read payment status for independent verification.', {
     paymentId: uuid, requestId: originalRequestId, transactionHash: z.string().regex(/^[a-fA-F0-9]{64}$/), validUntil: relayDeadline,
   }, async args => {
-    requireAccess(profile, ['payments:read', 'payments:write']);
+    requireAccess(profile, paymentScopes);
     return reauthorizeRelay({
       api, profile, env: walletEnv, paymentId: String(args.paymentId), requestId: String(args.requestId),
       transactionHash: String(args.transactionHash), validUntil: String(args.validUntil),
@@ -34,7 +34,7 @@ export function registerPaymentTools(context: ToolContext): void {
     requireAccess(profile, ['payments:write']);
     return (await api.request(`/v1/agent/payments/${args.paymentId}/evidence`, { method: 'POST', body: { requestId: args.requestId, transactionHash: args.transactionHash } })).json;
   }, {}, true);
-  register('marketplace_task_milestone_refund', 'Prepare a voluntary full direct refund of a verified paid milestone from its worker to its original buyer. This creates refundPaymentRequirementId; sign locally and relay with marketplace_payment_pay. Paid history, earned fee and milestone order remain unchanged.', { taskId: uuid, milestoneId: uuid, requestId }, async args => {
+  register('marketplace_task_milestone_refund', 'Prepare a voluntary full direct refund of a verified paid milestone from its worker to its original buyer. Use refundPaymentRequirementId with marketplace_payment_pay after separate spending approval for the original recipient, or marketplace_payment_evidence if already paid externally. Paid history, earned fee and milestone order remain unchanged.', { taskId: uuid, milestoneId: uuid, requestId }, async args => {
     requireAccess(profile, ['payments:write']);
     const body = { requestId: args.requestId };
     return mutate(profiles, profile, 'task-milestone-refund', String(args.milestoneId), String(args.requestId), body,

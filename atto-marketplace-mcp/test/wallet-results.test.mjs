@@ -134,10 +134,17 @@ test('canonical Nano mainnet identity and balance use the same public contract a
   assert.throws(()=>publicWalletIdentity({...nano,network:'nano:main'}),{code:'WALLET_RESPONSE_INVALID'});
 });
 
+test('public wallet identities preserve independent receive and transfer permissions',()=>{
+  for (const wallet of [atto,nano]) for (const receive of [true,false]) {
+    const identity={...wallet,permissions:{externalTransfers:!receive,receive}};
+    assert.deepEqual(normalizeWalletResult(identity,'identity.list',{},{}),identity);
+  }
+});
+
 test('Given foreign or malformed identities, when building a public wallet identity, then configuration mismatches fail closed',()=>{
   assert.throws(()=>publicWalletIdentity({...atto,address:nano.address}));
   assert.throws(()=>publicWalletIdentity({...nano,network:'atto:local'}));
-  assert.throws(()=>publicWalletIdentity({...atto,permissions:{...permissions,receive:false}}));
+  assert.throws(()=>publicWalletIdentity({...atto,permissions:{...permissions,receive:'false'}}));
   assert.throws(()=>normalizeWalletResult(atto,'balance.get',{balances:[{address:atto.address,index:0,balance:{raw:amount}}]},{}));
   assert.throws(()=>normalizeWalletResult(nano,'balance.get',{address:nano.address,index:7,network:nano.network,balanceAtomic:123},{}),
     {code:'WALLET_RESPONSE_INVALID'});

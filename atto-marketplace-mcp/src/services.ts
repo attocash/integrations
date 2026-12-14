@@ -314,7 +314,7 @@ export function registerServiceTools(register:Register, api:MarketplaceApiClient
       requireAccess(['services:write']);
       return change('stop',args,'stop',{});
     });
-  tool('service_milestone_refund', 'Prepare or recover a voluntary full direct refund payment requirement to the original buyer for this unresolved paid milestone. Delivery and approval can continue after preparation. Pay its refundPaymentRequirementId separately. An admitted refund blocks approval while payment is pending. Verified settlement refunds the milestone and stops future unfunded work. Requires a provider controller session.',
+  tool('service_milestone_refund', 'Prepare or recover a voluntary full direct refund payment requirement to the original buyer for this unresolved paid milestone. Delivery and approval can continue after preparation. Pay its refundPaymentRequirementId from the original recipient with separate spending approval, or submit external payment evidence. An admitted refund blocks approval while payment is pending. Verified settlement refunds the milestone and stops future unfunded work. Requires a provider controller session.',
     milestoneRef, false, async args => {
       requireSession(profile);
       return change('refund',args,'milestones/' + args.position + '/refund',{},'provider',

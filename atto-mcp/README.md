@@ -170,8 +170,21 @@ original payment. A new ID represents a new payment.
 
 **Read-only is the default access mode.** It allows public wallet/network
 reads, personal label changes, watches, diagnostics, and limit proposals.
-It cannot send, receive, sign messages, change wallet settings, derive or
+By itself it cannot send, receive, sign messages, change wallet settings, derive or
 activate addresses, change representatives, or record USD terms acceptance.
+
+To receive without granting spending, use the Atto CLI in your terminal.
+Confirm the exact wallet, network and index. Other indexes keep their own grants.
+
+```sh
+atto --data-dir /absolute/path/to/wallet wallet receive grant 0
+atto --data-dir /absolute/path/to/wallet wallet receive status
+atto --data-dir /absolute/path/to/wallet wallet receive revoke 0
+```
+
+`wallet_status.receiveIndexes` lists explicit grants on this network. They
+allow receiving and opening the account with the configured representative.
+Removing a grant leaves existing spending access and its receiving rights intact.
 
 To enable payments, ask your assistant to propose the policy you want:
 
@@ -239,9 +252,8 @@ read-only/destructive/idempotency annotations, and structured JSON results.
 
 ## Session behavior
 
-Automatic receiving runs only while connected, with approved spending access
-and `autoReceive` enabled. Read-only sessions can inspect pending payments but
-cannot receive them. Active addresses define the default scope for balances,
+While connected with `autoReceive` enabled, MCP receives on active accounts
+covered by spending access or an explicit receive grant. Active addresses define the default scope for balances,
 history, receivables, and watches; index `0` starts active. Disconnecting stops
 this process's watches and receiver.
 

@@ -11,6 +11,7 @@ import { SpendLedger, type LimitsProposal, type McpAccess } from '../spending/le
 import { assertPrivatePermissionsBatch } from '../storage/private-permissions.js';
 import { inspectWalletProfile, type WalletProfile } from '../storage/profiles.js';
 import { openReadOnlyState, STATE_SCHEMA_VERSION, StateStore } from '../storage/state.js';
+import { receiveIndexes, saveReceiveGrant } from '../wallet/receive-grants.js';
 import type { AccountPool, NetworkName, SpendingPolicy, WalletAddress, WalletIdentity, WalletSettings } from '../wallet/types.js';
 
 /** Public saved state only. Recovery credentials and payment journals never enter this snapshot. */
@@ -28,17 +29,18 @@ export interface MarketplaceWalletSetupSnapshot {
   policy: SpendingPolicy;
   pool: AccountPool;
   messageSigningIndexes: number[];
+  receiveIndexes: number[];
   authorityRevision: number;
   proposal: LimitsProposal | null;
   formattedLimits: string;
 }
 
 function snapshot(store: StateStore, index: number): MarketplaceWalletSetupSnapshot {
-  if (store.get('wallet.reset')) throw new AttoError('WALLET_RESET_REQUIRED', 'Finish wallet reset before configuring Marketplace.');
+  if (store.get('wallet.reset')) throw new AttoError('WALLET_RESET_REQUIRED', 'Finish the interrupted wallet reset before changing access.');
   const identity = store.get<WalletIdentity>('identity');
   const settings = store.get<WalletSettings>('settings');
   if (!identity || typeof identity.address !== 'string' || typeof identity.fingerprint !== 'string' || !settings) {
-    throw new AttoError('WALLET_NOT_INITIALIZED', 'Choose an initialized existing CLI wallet or use advanced wallet setup.');
+    throw new AttoError('WALLET_NOT_INITIALIZED', 'Select an initialized wallet. Check the profile with atto wallet status and verify --data-dir.');
   }
   if (!['LIVE', 'BETA', 'DEV', 'LOCAL'].includes(settings.network)) {
     throw new AttoError('INVALID_STATE', 'The selected wallet network is invalid. Review it in the Atto CLI before setup.');
@@ -63,7 +65,7 @@ function snapshot(store: StateStore, index: number): MarketplaceWalletSetupSnaps
     directory: store.directory, profile: inspectWalletProfile(store.directory), address: address.address, index,
     fingerprint: identity.fingerprint, network: `atto:${settings.network.toLowerCase() as Lowercase<NetworkName>}`,
     identity, settings, addresses, policy, access: ledger.mcpAccess(), pool: ledger.pool(),
-    messageSigningIndexes: ledger.messageSigningIndexes(), authorityRevision, proposal: ledger.proposal(),
+    messageSigningIndexes: ledger.messageSigningIndexes(), receiveIndexes: receiveIndexes(store), authorityRevision, proposal: ledger.proposal(),
     formattedLimits: formatSpendingPolicy(policy),
   };
 }
@@ -74,11 +76,11 @@ async function withExistingWallet<T>(options: { directory: string; index: number
     throw new AttoError('INVALID_INPUT', 'Marketplace setup requires an explicit absolute existing wallet directory.');
   }
   if (!Number.isSafeInteger(options.index) || options.index < 0 || options.index > 0x7fff_ffff) {
-    throw new AttoError('INVALID_INPUT', 'The Marketplace account index must be a nonnegative integer.');
+    throw new AttoError('INVALID_INPUT', 'The wallet account index must be an integer between 0 and 2147483647.');
   }
   const profile = inspectWalletProfile(options.directory);
   if (!existsSync(join(profile.directory, 'state.sqlite'))) {
-    throw new AttoError('WALLET_NOT_INITIALIZED', 'Choose an initialized existing CLI wallet or use advanced wallet setup.');
+    throw new AttoError('WALLET_NOT_INITIALIZED', 'Select an initialized wallet. Check the profile with atto wallet status and verify --data-dir.');
   }
   // Check the existing Windows database before even read-only schema inspection.
   // New wallet state is still opened only after the normal lifecycle lease.
@@ -92,7 +94,7 @@ async function withExistingWallet<T>(options: { directory: string; index: number
   const inspection = openReadOnlyState(profile.directory);
   try {
     if (inspection.userVersion !== STATE_SCHEMA_VERSION || !inspection.hasSettingsTable()) {
-      throw new AttoError('STATE_VERSION', 'Open and review this wallet in the current Atto CLI before using compact Marketplace setup.');
+      throw new AttoError('STATE_VERSION', 'Open and review this wallet in the current Atto CLI before changing access.');
     }
   } finally { inspection.close(); }
   // Reuse the normal wallet lifecycle lease and mutation lock. Unlike opening
@@ -106,6 +108,27 @@ async function withExistingWallet<T>(options: { directory: string; index: number
 /** Short saved-state inspection; the wallet lock is released before terminal questions. */
 export function inspectMarketplaceWalletSetup(options: { directory: string; index: number }): Promise<MarketplaceWalletSetupSnapshot> {
   return withExistingWallet(options, async store => snapshot(store, options.index));
+}
+
+/** Terminal-only approval for one existing account, independent of payment authority. */
+export async function setMarketplaceReceiveGrant(options: {
+  directory: string; index: number; address: string; network: string; enabled: boolean; terminalConfirmed: true;
+  expected?: MarketplaceWalletSetupSnapshot;
+}, beforeSave?: () => void): Promise<void> {
+  if (options.terminalConfirmed !== true || typeof options.enabled !== 'boolean') {
+    throw new AttoError('LOCAL_APPROVAL_REQUIRED', 'Confirm the receive grant change in a local terminal.');
+  }
+  const { directory, index, address, network, enabled, expected } = options;
+  await withExistingWallet({ directory, index }, async store => {
+    const current = snapshot(store, index);
+    if (current.address !== address || current.network !== network || (expected && !isDeepStrictEqual(expected, current))) {
+      throw new AttoError('PROPOSAL_STALE', 'The reviewed wallet, network, account or access changed. Review receiving again.');
+    }
+    // Match wallet setup's lock order. Never wait for this wallet with profile SQLite locked.
+    beforeSave?.();
+    saveReceiveGrant(store, { directory: current.directory, fingerprint: current.fingerprint,
+      network: current.settings.network, index, address }, enabled);
+  });
 }
 
 /** Persist Marketplace-owned selections only while the reviewed shared wallet remains unchanged. */

@@ -242,7 +242,7 @@ export function registerShopTools(context: ToolContext): void {
       () => api.request(`/v1/agent/releases/${args.releaseId}/purchase`, { method: 'POST', body, headers: { 'Idempotency-Key': String(args.requestId) } }));
   }, {}, true);
 
-  register('marketplace_product_refund', 'Create instructions for the seller voluntary full direct refund to the original buyer. No funds are moved by this call. Pay refundPaymentRequirementId through the local wallet; earned fee and sold quota remain unchanged.', {
+  register('marketplace_product_refund', 'Create instructions for the seller voluntary full direct refund to the original buyer. No funds are moved by this call. Pay refundPaymentRequirementId from the original recipient with separate spending approval, or submit external payment evidence. Earned fee and sold quota remain unchanged.', {
     purchaseId: uuid, expectedPurchaseVersion: z.number().int().nonnegative(), requestId,
   }, async args => {
     requireAccess(profile, ['purchases:read', 'purchases:refund']);

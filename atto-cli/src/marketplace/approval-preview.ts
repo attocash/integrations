@@ -21,6 +21,9 @@ export function formatMarketplaceApprovalPreview(preview: MarketplaceProofApprov
       ...(typeof credential.name === 'string' ? [`Name: ${credential.name.trim()}`] : []),
       ...(Array.isArray(credential.scopes) ? [`Scopes: ${credential.scopes.join(', ')}`] : []),
       ...(typeof command.targetApiKeyId === 'string' ? [`Credential ID: ${command.targetApiKeyId}`] : []));
+    if (Array.isArray(credential.scopes) && credential.scopes.includes('earnings:read')) {
+      fields.push('Earnings access: read payout destinations and earnings for authorized work.');
+    }
     for (const [name, label] of [['publishAttoLimit','ATTO publish ceiling'],['publishXnoLimit','XNO publish ceiling']] as const) {
       if (typeof credential[name] === 'string') fields.push(`${label}: ${String(credential[name])} atomic units`);
     }

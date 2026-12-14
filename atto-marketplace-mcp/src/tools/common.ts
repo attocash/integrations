@@ -60,9 +60,15 @@ export interface ToolContext {
   register: RegisterTool;
 }
 
+export const paymentScopes = ['payments:read', 'payments:write'];
+
+export function hasScope(profile: MarketplaceProfile, scope: string): boolean {
+  return profile.authMode === 'controller-session'
+    || (profile.authMode === 'scoped-api-key' && !!profile.apiKey && profile.apiScopes.includes(scope));
+}
+
 function requireScope(profile: MarketplaceProfile, scope: string): void {
-  if (profile.authMode === 'controller-session') return;
-  if (profile.authMode !== 'scoped-api-key' || !profile.apiKey || !profile.apiScopes.includes(scope)) {
+  if (!hasScope(profile, scope)) {
     throw new ProfileError('SCOPE_REQUIRED', `This profile’s scoped API key lacks ${scope}. Reconfigure it in the local terminal.`);
   }
 }

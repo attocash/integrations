@@ -31,9 +31,13 @@ export function ensurePrivateDirectory(directory: string): string {
 }
 
 /** Validates public directory metadata without reading any wallet files or secrets. */
-export function assertWalletDirectory(path: string, allowMissing = false): boolean {
+export function validateWalletPath(path: string): void {
   if (!isAbsolute(path) || path.length > 4096 || resolve(path) !== path
     || /[\u0000-\u001f\u007f]/.test(path)) throw walletPathError();
+}
+
+export function assertWalletDirectory(path: string, allowMissing = false): boolean {
+  validateWalletPath(path);
   if (process.platform === 'win32') {
     try { assertPrivatePermissions(path, 'directory'); return true; }
     catch (error) {

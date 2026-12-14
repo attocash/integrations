@@ -263,6 +263,13 @@ test('denied ATTO relay prepares leave no journal reservation and malformed inpu
   await assert.rejects(app.marketplaceRelay('payment_prepare', { requestId: 'not-a-uuid' }), { code: 'INVALID_INPUT' });
   await assert.rejects(app.marketplaceRelay('payment_status', { requestId: 'not-a-uuid' }), { code: 'INVALID_INPUT' });
 
+  // A grant for this exact receiving account still cannot prepare a payment, even inside the pool.
+  await f.approve(undefined, 'read-only');
+  f.app.store.set('wallet.receiveGrants', [{ directory: f.directory, fingerprint: f.app.store.get('identity').fingerprint,
+    network: 'LOCAL', index: 1, address: f.addresses[1].address }]);
+  assert.deepEqual((await app.call('wallet_status')).receiveIndexes, [1]);
+  await assert.rejects(app.marketplaceRelay('payment_prepare', unapprovedRequest), { code: 'MCP_READ_ONLY' });
+
   // Then no relay reservation or allowance usage is left behind in the payment journal.
   assert.equal(app.ledger.get(paymentId), undefined);
   assert.equal(app.ledger.journalList().items.length, 0);

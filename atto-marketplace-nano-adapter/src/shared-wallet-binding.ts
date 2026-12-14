@@ -43,13 +43,13 @@ function bindingBytes(config: SharedConfiguration, dataDir: string): Buffer {
 
 /** The account's original journal directory is immutable. A missing or damaged
  * claim cannot establish that another directory has no unpublished candidate. */
-export function requireSharedWalletBinding(config: NanoWalletConfiguration, dataDir: string): void {
+export function requireSharedWalletBinding(config: NanoWalletConfiguration, dataDir: string, options: { readOnly?: boolean } = {}): void {
     if (!isShared(config)) return;
     const path = bindingPath(config);
     let actual: Buffer;
     try {
         privateDirectory(join(config.keySource.recoverySource.directory, 'marketplace-nano-wallets'), false);
-        recoverPublication(path);
+        if (!options.readOnly) recoverPublication(path);
         actual = readPrivate(path, 32768);
     } catch {
         return fail('WALLET_JOURNAL_BINDING', 'The shared Nano journal binding is missing or unavailable. Restore its original private binding and wallet directory before continuing.');

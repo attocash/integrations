@@ -7,6 +7,7 @@ import { fixture, gate, until } from './support/payments.mjs';
 import { cli, credentialEnvironment, moduleUrl } from './support/detached.mjs';
 
 const { BackgroundReceiver } = await import(moduleUrl('wallet/background-receive.js'));
+const { inspectReceivingStatus } = await import(moduleUrl('internal-marketplace.js'));
 const controller = f => new BackgroundReceiver(f.app.store);
 const receiveCount = f => f.state.publications.filter(value => JSON.parse(value.block.toJson()).type === 'RECEIVE').length;
 // A transient lookup/work failure uses the real ten-second receive retry.
@@ -92,7 +93,9 @@ test('unavailable credentials are reported and background start grants no MCP sp
 
   // When local initialization succeeds but the receive cannot retrieve credentials.
   assert.equal((await cli(f.directory, ['wallet', 'receive', '--background'], env)).backgroundReceive.state, 'running');
+  assert.equal(inspectReceivingStatus(f.directory).backgroundReceive.state, 'running');
   await until(() => controller(f).status().lastError?.code === 'SECRET_STORE_UNAVAILABLE');
+  assert.equal(inspectReceivingStatus(f.directory).backgroundReceive.lastError, 'SECRET_STORE_UNAVAILABLE');
 
   // Then only receive status records the failure; no payment or MCP access changes.
   assert.equal(receiveCount(f), 0);

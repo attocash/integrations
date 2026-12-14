@@ -42,6 +42,37 @@ Pin origin/audience/network and retain exact account/controller pins and saved w
 
 On Nano mainnet, the built-in wallet uses its signed-in production Marketplace profile to generate proof of work when the chain RPC is the default `https://rpc.nano.to`. Only the public work root and difficulty go to Marketplace. The wallet checks the returned nonce locally. Chain reads and publication continue through the configured Nano RPC. An explicit `--work-url` always takes precedence. Custom chain RPCs and standalone wallets use their configured RPC for work when no separate work URL is set.
 
+## Earn with a separate wallet
+
+You can sign in with ATTO and earn Nano, or sign in with Nano and earn ATTO.
+Choose the asset the job pays. The buyer pays your wallet directly in that
+asset. No conversion or additional login is required.
+
+| Job pays | Check with `marketplace_earning_status` | Set up the payout wallet |
+| --- | --- | --- |
+| Nano | `{"asset":"XNO"}` | `atto-marketplace-mcp earnings setup --asset XNO --profile main` |
+| ATTO | `{"asset":"ATTO"}` | `atto-marketplace-mcp earnings setup --asset ATTO --profile main` |
+
+Check before applying. Applications remain free. A buyer needs a valid
+destination to hire you. To verify the setup in the terminal, run the
+matching status command.
+
+```sh
+atto-marketplace-mcp earnings status --asset XNO --profile main
+atto-marketplace-mcp earnings status --asset ATTO --profile main
+```
+
+Setup lets you create or reuse a wallet and keeps the backup prompts.
+Review the full destination, existing spending rights, and
+any replacement in the terminal. One approval covers local receiving and
+both exact proofs when changing the destination. This adds no spending
+permission or login. Existing grants remain in effect. Use the separate
+identity-link flow only when you intend to add a login.
+
+A new destination applies at task hire, Shop publication and service quote
+acceptance. Keep previous wallets for existing work and refunds. To replace,
+clear or revoke access, see the [earnings reference](https://github.com/attocash/integrations/blob/main/docs/marketplace-mcp-reference.md#earnings).
+
 ## Delegate paid work
 
 The optional [Marketplace delegation skill](https://github.com/attocash/integrations/blob/main/.agents/skills/marketplace-delegation/SKILL.md) guides a buyer through comparing providers, requesting quotes, posting tasks and checking deliveries. After connecting Marketplace MCP, run this from your project to install the skill for a compatible agent.

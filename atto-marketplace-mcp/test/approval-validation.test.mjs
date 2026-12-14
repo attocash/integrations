@@ -25,6 +25,7 @@ for (const network of ['ATTO','NANO']) {
     ]),
     ...[
       {name:'Reader',expiresInDays:30,scopes:['tasks:read']},
+      {name:'Earnings',expiresInDays:30,scopes:['earnings:read']},
       {name:'Buyer',expiresInDays:30,scopes:['products:purchase'],purchaseXnoLimit:'5'},
       {name:'Seller',expiresInDays:30,scopes:['products:publish'],productPublishAttoLimit:'8'},
       {name:'Feedback',expiresInDays:30,scopes:['feedback:read','feedback:write']},
@@ -60,6 +61,33 @@ test('expired exact typed terms can be inspected for response recovery but never
   assert.throws(()=>validateTypedApproval(request),{code:'APPROVAL_EXPIRED'});
   const changed={...request,challenge:{...request.challenge,expiresAt:request.challenge.issuedAt}};
   assert.throws(()=>validateTypedApproval(changed,{allowExpired:true}),{code:'APPROVAL_BINDING'});
+});
+
+for (const [asset,network,address,previousAddress] of [
+  ['ATTO','atto:dev',targetAtto,atto], ['XNO','nano:dev',nano,null],
+]) test(`${asset} payout proofs bind both roles to the reviewed native network, revision and addresses`,()=>{
+  const action={kind:'payout',operation:'SET',changeId:requestId,asset,network,expectedRevision:2,
+    previousAddress,address,resultingAddress:address};
+  const binding=hash(['marketplace-payout-v1',accountId,identityId,requestId,'SET',asset,network,'2',previousAddress??'',address,address]);
+  for (const [role,purpose,signer,signingNetwork] of [
+    ['AUTHORIZE','payout authorizer',asset==='ATTO'?nano:atto,asset==='ATTO'?'nano:dev':'live'],
+    ['DESTINATION','payout destination',address,asset==='ATTO'?'live':'nano:dev'],
+  ]) {
+    const request=envelope({action:{...action,role},network:signingNetwork==='live'?'ATTO':'NANO',
+      address:signer,nativeNetwork:signingNetwork,purpose,binding});
+    assert.deepEqual(validateTypedApproval(request,{nativeNetwork:signingNetwork}),request);
+    for (const patch of [{expectedRevision:3},{operation:'CLEAR'},{changeId:targetId},{previousAddress:address},
+      {resultingAddress:null},{address:null},{role:role==='AUTHORIZE'?'DESTINATION':'AUTHORIZE'},
+      {network:asset==='ATTO'?'atto:live':'nano:mainnet'},{arbitrarySigning:true}]) {
+      assert.throws(()=>validateTypedApproval({...request,action:{...request.action,...patch}}),{code:'APPROVAL_BINDING'});
+    }
+    assert.throws(()=>validateTypedApproval({...request,purpose:'login'}),{code:'APPROVAL_BINDING'});
+    if (role==='DESTINATION') {
+      const wrong=asset==='ATTO'?atto:addressFromPublicKey(publicKey(hexBytes('04'.repeat(32))));
+      assert.throws(()=>validateTypedApproval({...request,controller:{...request.controller,address:wrong},
+        challenge:{...request.challenge,message:request.challenge.message.replace(address,wrong)}}),{code:'APPROVAL_BINDING'});
+    }
+  }
 });
 
 test('typed user approval cannot smuggle administrator, raw signing, credential operation or payout target authority',()=>{

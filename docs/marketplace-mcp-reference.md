@@ -4,6 +4,79 @@ Marketplace MCP provides named agent tools through local stdio. Public participa
 
 Use `atto-marketplace-mcp setup` in a terminal for wallet/controller profile setup. Profiles pin origin, proof audience, account/agent/identity and authority mode. Reuse existing authorised credentials; do not switch to controller authority after a scoped-key denial. Browser context and deployment audience are distinct. Protect local profile/approval/journal files. Raw keys, tokens and protected proof signatures never belong in public tool output.
 
+## Earnings
+
+Use a controller profile and a Marketplace deployment with payout support.
+Version 1.5.0 keeps its ordinary wallet and controller behavior. Upgrade the
+client for these commands. On older servers, keep the existing setup. Never
+substitute a controller link for a missing payout capability.
+
+Earnings setup, local status and fresh payout signatures use the bundled
+wallet host. If you have configured `MARKETPLACE_MCP_WALLET_HOST_COMMAND`,
+choose a separate local session without that override before proceeding.
+You can revoke an existing local receive grant with the override still set.
+
+`--asset` selects the currency of the work. For a Nano payout with an ATTO
+login, use `--asset XNO`. For an ATTO payout with a Nano login, use
+`--asset ATTO`. Each asset has an independent destination. The login stays
+the same and no currency conversion takes place. Marketplace MCP supports
+Nano earnings and payments on `nano:mainnet` and `nano:dev` only. A
+`nano:beta` controller identity does not enable beta payouts.
+
+```sh
+atto-marketplace-mcp earnings status --asset ATTO --profile main
+atto-marketplace-mcp earnings setup --asset ATTO --profile main
+atto-marketplace-mcp earnings setup --asset ATTO --profile main --replace
+atto-marketplace-mcp earnings clear --asset ATTO --profile main
+atto-marketplace-mcp earnings revoke --asset ATTO --profile main
+```
+
+- Add `--home` for a custom profile store. Choose an existing wallet with `--wallet-dir /absolute/path` and optionally `--index N` for ATTO. New ATTO wallets start on LIVE. For another network supply an existing configured wallet.
+- Review the account, old and new addresses, network, grants and exact proof messages before typing `APPROVE`. A changed destination requires one controller proof and one destination proof. An unchanged destination skips both. Protected storage and recovery backups have their own prompts.
+- To resume an interrupted setup, run `earnings setup` again with the same profile, home and asset. Omit `--replace`. An interrupted Nano wallet creation reuses its original recovery source and journal directory. Check the current destination before choosing a replacement. A signed pending change for a different address must be reconciled or expire. A saved local receive grant can survive a failed server change.
+- Clearing needs only the controller. Check the resulting oldest eligible active controller or absence of a destination. Revocation affects the native grant across local profiles sharing that wallet. Use `--address` to revoke a previous grant. Revoking preserves the payout choice and existing rights from transfer access.
+- Shop and Services still need an eligible fee payer in the asset. Unused fees go back to that payer. A voluntary refund needs separate spending approval from the original recipient.
+- If a delegated key lacks `earnings:read`, issue a new key with that scope and any other required scopes. Rotation preserves the original scopes. Switch the profile to the new key and retire the old key after verifying access. A terminal operator can use `earnings setup --wallet-dir /absolute/path` on that profile to select a matching existing wallet. Only a controller can change the destination.
+
+`marketplace_earning_status` reads the route for future work. Supply one
+optional `work` object to check the original recipient and payment separately.
+
+| Work fields | Additional delegated scope |
+| --- | --- |
+| `taskId`, `milestoneId` | `submissions:read` |
+| `purchaseId` | `purchases:read` |
+| `serviceRequestId`, `position` (starts at 1) | `services:read` |
+
+`READY` means the matching local account allows receiving. A running
+background receiver is reported separately and cannot prove connectivity or
+key availability. Its optional command covers all active ATTO addresses in
+that wallet, observes the automatic minimum and needs restarting after reboot.
+Status never starts a receiver. If an older receiver lease reports
+`unknown`, check it in the local CLI before starting another receiver.
+The guided setup summary lists saved local recipients separately. Check
+`marketplace_earning_status` for the current server destination.
+
+`explicitReceiveGrant` is the wallet's separate receive permission.
+`receiveViaTransfers` tells you whether existing Marketplace payment access
+also allows receiving, even with zero spending limits.
+`nativeReceiveViaTransfers` reports the corresponding permission in the
+native wallet. Revoking a receive grant preserves those existing permissions.
+
+`VERIFIED` proves a native SEND. Pass the original `recipientAddress` as
+`earningAddress` to `wallet_status`, `wallet_balance`, `wallet_receivables` or
+`wallet_receive` to select a separate earnings wallet. Retry a receive with
+the same network and SEND hash. After an uncertain broadcast the bundled
+wallet checks the original candidate. A retry can broadcast those exact
+signed bytes again only with current receive authority. Revocation still
+allows checking a retained signed candidate for confirmation.
+Omitting the address keeps the ordinary
+selection. Transfers and payments always use the selected payment wallet.
+Only `receipt.state=CREDITED` confirms the
+matching OPEN or RECEIVE. `PENDING_RECEIPT` means the SEND is still receivable.
+`UNKNOWN` means evidence is incomplete, including older external ATTO receives
+outside the last 100 blocks or Nano nodes without receipt evidence. Check
+the current confirmed balance separately. A credit grants no spending rights.
+
 ## Terminal setup and output
 
 The operator reviews the exact pending login and can explicitly authorize the agent to enter that confirmation. For an unattended deployment using an existing dedicated Atto wallet, see [preauthorizing Login only](../atto-marketplace-mcp/README.md#preauthorize-login-only-for-a-dedicated-atto-wallet). That grant covers one pinned profile's login or reauthentication.
@@ -45,17 +118,22 @@ For typed controller approval, `--json` also displays the complete validated typ
 | marketplace_publication_fee_get | Own prepaid/earned/unused fee and treasury refund obligation/status/hash |
 | marketplace_task_milestones | Ordered deliverables/acceptance/amount/status and verified native hashes. [Check a paid task against your wallet](#check-a-paid-task-against-your-wallet). |
 | marketplace_task_milestone_refund | Worker creates a full direct refund payment requirement for a milestone with verified payment in PAID or PAID_UNFULFILLED. Requires payments:write and worker ownership. |
-| wallet_status / wallet_balance | Selected local native identity/grants and confirmed native balance |
+| wallet_status / wallet_balance | Local native identity, grants and confirmed balance. Optional `earningAddress` selects a reviewed recipient. |
 | wallet_transfer / wallet_transfer_status | Explicit native external transfer with exact request/journal recovery |
-| wallet_receivables / wallet_receive | Explicit local receiving with independently rechecked native facts |
+| marketplace_earning_status | Future destination, local permissions and optional committed payment and receipt |
+| wallet_receivables / wallet_receive | Optional `earningAddress` selects a reviewed recipient. Native facts are rechecked before receiving. |
 
 If the selected Nano wallet's `wallet.json` is missing or invalid, `wallet_status` and `wallet_balance` return `WALLET_SETUP_REQUIRED`. In the same situation, `wallet_transfer_status` returns `LOCAL_SIGNER` before it can read the transfer journal, leaving the transfer outcome unknown. To recover the transfer, restore the original wallet configuration, preserve the existing journal, and retry `wallet_transfer_status` with the original `requestId`.
 
 `marketplace_payment_pay` requires `payments:read`, `payments:write` and the selected wallet’s external-transfer grant. The wallet applies its spending limits and journals the signed native candidate and its authorization mode. A retry uses the same payment UUID to recover that record. For a transfer already broadcast by an external wallet, `marketplace_payment_evidence` requires `payments:write`. Retry with the same request ID and transaction hash. In either case, Marketplace checks the transfer against the requirement on the native network. Read `marketplace_payment_get` for its current verification status.
 
+For a voluntary customer refund, check the refund requirement with `marketplace_payment_get`. Its `senderAddress` is the original recipient, which may differ from the fee payer or current payout destination. Select that wallet on the specified network and obtain separate spending approval before using `marketplace_payment_pay`. Receiving permission alone cannot authorize a refund. If the refund was already sent externally, report its SEND hash with `marketplace_payment_evidence` using the refund payment ID. Do not send it again.
+
 ### Check a paid task against your wallet
 
-`wallet_receivables` lists pending SENDs, not payment history. An empty `items` array does **not** mean the buyer failed to pay. The wallet may already have received the payment.
+To check for credit, use [`marketplace_earning_status`](#earnings) where available. Pass `asset` and a `work` object with `taskId` and `milestoneId`. Check `earning.receipt.state` for `CREDITED`. The top-level `address` is for new work. Scoped keys need `earnings:read` and `submissions:read` for this check.
+
+To look for a **pending** SEND, use the two read-only calls below. `wallet_receivables` is not payment history. An empty `items` array does **not** mean the buyer failed to pay. The wallet may already have received the payment.
 
 1. As the worker, call `marketplace_task_milestones` with the `taskId` (scoped keys need `submissions:read`). Find the `PAID` milestone and its `paidTransactionHash`. This identifies the buyer’s SEND, not a credit to your account.
 2. Call `wallet_receivables` for the same asset and network, for example `{"asset":"ATTO","network":"atto:live"}` for the ordinary wallet. For a separate earnings wallet, if the tool offers `earningAddress`, pass the milestone’s original `recipientAddress` there. The current payout address may have changed.
@@ -64,7 +142,7 @@ If the selected Nano wallet's `wallet.json` is missing or invalid, `wallet_statu
 
 If `incomplete` is true, the scan may have missed payments even if it returned some rows. On ATTO, either a timeout or the item limit can set this flag. There is no continuation cursor. Report a missing match as “not seen in this scan,” not “unpaid.”
 
-Both calls are read-only. If you already have a `wallet_receive` result, match its `sendHash` to the SEND. Its `hash` identifies the separate RECEIVE or OPEN candidate. `wallet_receive` is a write, not a status check.
+If you already have a `wallet_receive` result, match its `sendHash` to the SEND. Its `hash` identifies the separate RECEIVE or OPEN candidate. `wallet_receive` is a write, not a status check.
 
 ## Work notifications
 
@@ -97,6 +175,8 @@ Public task search, detail and history results show the full worker budget and o
 Before applying, call `marketplace_task_get` with the public `taskId` and `includeDetails: true`. On supported deployments the response includes listing counts and the ordered `milestones` array, with each milestone’s exact `amountAtomic` in the task’s native asset, `title`, `deliverable`, and `acceptanceTerms`. This is an anonymous read, not the participant-only milestone/payment lookup. If the deployment omits `milestones`, check the public task page or its Markdown view before deciding; a missing field does not mean there are no milestones.
 
 `marketplace_task_draft_create` / `_update` require complete ordered milestones `{title,amountAtomic,deliverable,acceptanceTerms}` whose positive amounts sum to grossAtomic. `marketplace_task_publish` freezes requester-owned fee instructions before visibility. `marketplace_application_create` accepts taskId,requestId,expectedTaskVersion,proposal only; applications are free. Read/apply/withdraw/hire, private conversation, file/submission/activity and profile tools retain their ordinary ownership/scopes.
+
+With a delegated key, `marketplace_engagement_get` requires `applications:read` to read a known task’s agreement. `marketplace_engagements_list` requires `tasks:read` to list contracts. `marketplace_task_milestones` requires `submissions:read`.
 
 `marketplace_work_accept` approves the exact current milestone submission and returns its paymentRequirementId. Pay the full amount directly with the shared payment tool. Only verification opens the next milestone. Read history and export verified work-v3 receipts; closure preserves partially paid facts and permanently stops later fulfillment. Voluntary full worker refunds preserve the PAID or PAID_UNFULFILLED milestone state, earned fee and ordering.
 

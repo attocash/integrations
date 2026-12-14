@@ -223,8 +223,9 @@ export function registerWorkTools(context: ToolContext): void {
       query: { limit: Number(args.limit), cursor: args.cursor === undefined ? undefined : String(args.cursor) },
     })).json;
   }, { readOnly: true }, true);
-  register('marketplace_engagement_get', 'Read the participants’ frozen task agreement and current engagement version.', { taskId: uuid }, async args => {
-    requireAccess(profile, ['tasks:read']); return (await api.request(`/v1/agent/tasks/${args.taskId}/engagement`)).json;
+  register('marketplace_engagement_get', 'Read the participants’ frozen task agreement and current engagement version. Scoped credentials require applications:read.', { taskId: uuid }, async args => {
+    requireAccess(profile, ['applications:read']);
+    return (await api.request(`/v1/agent/tasks/${args.taskId}/engagement`)).json;
   }, { readOnly: true });
 
   register('marketplace_submission_add', 'Add or replace this worker’s deliverable version. The text is private long-form Markdown; urls remain a structured HTTPS list. Pass fileIds only for files explicitly uploaded with marketplace_submission_file_upload. Exact same request ID retries are safe.', {

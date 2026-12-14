@@ -9,7 +9,7 @@ import { prepareRelease } from '../scripts/release-version.mjs';
 import { tmpdir } from './support/temporary-directory.mjs';
 
 const repository = fileURLToPath(new URL('../', import.meta.url));
-const manifests = ['package.json', 'atto-cli/package.json', 'atto-mcp/package.json', 'atto-marketplace-mcp/package.json', 'atto-marketplace-nano-adapter/package.json', 'package-lock.json'];
+const manifests = ['package.json', 'atto-cli/package.json', 'atto-mcp/package.json', 'atto-marketplace-mcp/package.json', 'atto-marketplace-nano-adapter/package.json', 'package-lock.json', 'atto-marketplace-mcp/server.json'];
 const readJson = file => JSON.parse(readFileSync(file, 'utf8'));
 
 function fixture(t) {
@@ -50,6 +50,9 @@ test('Prepares matching package and lock versions', t => {
   assert.equal(mcp.version, '12.34.56');
   assert.equal(mcp.dependencies['@attocash/cli'], '12.34.56');
   assert.equal(marketplace.version, '12.34.56');
+  const server = readJson(join(directory, 'atto-marketplace-mcp/server.json'));
+  assert.equal(server.version, marketplace.version);
+  assert.equal(server.packages[0].version, marketplace.version);
   assert.equal(marketplace.dependencies['@attocash/cli'], '12.34.56');
   assert.equal(marketplace.dependencies['@attocash/atto-marketplace-nano-adapter'], '0.1.0');
   assert.equal(marketplace.dependencies['@attocash/mcp'], undefined);
@@ -169,6 +172,8 @@ test('Rejects incomplete workspace lock metadata without changes', t => {
 });
 
 for (const [label, file, mutate] of [
+  ['a mismatched MCP Registry name', 'atto-marketplace-mcp/package.json', value => { delete value.mcpName; }],
+  ['a mismatched MCP Registry package', 'atto-marketplace-mcp/server.json', value => { value.packages[0].identifier = '@attocash/mcp'; }],
   ['a changed Nano CLI manifest pin', 'atto-marketplace-nano-adapter/package.json', value => { value.dependencies['@attocash/cli'] = '99.0.0'; }],
   ['a missing Nano CLI manifest pin', 'atto-marketplace-nano-adapter/package.json', value => { delete value.dependencies['@attocash/cli']; }],
   ['a changed Nano CLI lock pin', 'package-lock.json', value => { value.packages['atto-marketplace-nano-adapter'].dependencies['@attocash/cli'] = '99.0.0'; }],
@@ -176,7 +181,7 @@ for (const [label, file, mutate] of [
   ['a changed Nano workspace lock version', 'package-lock.json', value => { value.packages['atto-marketplace-nano-adapter'].version = '99.0.0'; }],
 ]) {
   test(`Rejects ${label} before changing any manifests`, t => {
-    // Given a workspace whose private Nano adapter dependency metadata drifted.
+    // Given inconsistent release metadata.
     const directory = fixture(t);
     const value = readJson(join(directory, file));
     mutate(value);

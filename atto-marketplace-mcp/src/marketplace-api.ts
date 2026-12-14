@@ -192,7 +192,7 @@ export class MarketplaceApiClient {
     let json: unknown = null;
     if (text.length > 0) {
       try { json = JSON.parse(text); }
-      catch { throw new MarketplaceApiError('MARKETPLACE_PROTOCOL', 'Marketplace returned a response that was not valid JSON.'); }
+      catch { throw new MarketplaceApiError('MARKETPLACE_PROTOCOL', 'Marketplace returned a response that was not valid JSON.', response.status); }
     }
     if (!(options.allowStatus ?? [200, 201, 202, 204]).includes(response.status)) {
       const signerError = signerApiError(response.status, json);

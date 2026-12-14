@@ -2,6 +2,20 @@
 
 Private local Nano wallet used by Marketplace MCP. It holds native key access, signs Marketplace payments locally, and broadcasts standalone transfers locally, with configured source/index/network/RPC, approved spending access, durable signed state blocks and exact-candidate recovery. The Marketplace backend receives no customer key material. For x402 it relays only the complete unchanged payment that this wallet authorized.
 
+Marketplace earnings setup can authorize OPEN and RECEIVE independently of
+transfers. The separate `receive.sqlite3` grant binds the configured source,
+network, derivation index, key source and Marketplace deployment. Include it
+when backing up the wallet directory. Existing transfer grants continue to
+permit receiving, including when both payment caps are zero. Version 1.5.0
+ignores the separate grant and keeps its original `wallet.json` format.
+
+After an interrupted grant update, run `atto-marketplace-mcp earnings setup --asset XNO`
+or `atto-marketplace-mcp earnings revoke --asset XNO` for the affected wallet.
+Terminal review lets SQLite recover the last committed grant. Read-only inspection
+leaves the rollback journal in place and treats an unreadable grant as unavailable.
+After revocation, retrying the same incoming SEND hash can still confirm a signed
+OPEN or RECEIVE. Signing or rebroadcasting requires current receive permission.
+
 Spending caps are either finite raw strings or explicitly paired nulls: `{maxPaymentAtomic:null,rolling24hAtomic:null}` means Unlimited spending. Unlimited can spend the available balance, including future deposits. Zero still blocks payments, and missing, malformed or mixed-null caps are rejected. Unlimited skips only ceiling comparisons: it retains the external-transfer grant, balance checks, durable spend history, reservations, source-account lane, exact-request replay checks and policy revalidation before signing. Tightening a later policy counts transfers recorded while Unlimited was approved.
 
 Marketplace payments use the existing `externalTransfers` grant. A separately configured controller directory can authorize identity operations using NOMS.

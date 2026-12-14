@@ -31,7 +31,7 @@ export interface JournalRecord {
 const columns = 'id,kind,digest,requestJson,uniqueId,source,network,amount,destination,createdAt,state,owner,epoch,previous,previousBalance,representative,blockJson,blockHash,confirmedAt';
 /** Validate retained rollback/WAL artifacts before SQLite can consume or delete
  * them. A concurrent transaction may remove an already checked sidecar. */
-function privateJournalFiles(path: string): void {
+export function privateJournalFiles(path: string): void {
     privateFiles([
         { path },
         ...['-journal', '-wal', '-shm'].map(suffix => ({ path: `${path}${suffix}`, optional: true })),

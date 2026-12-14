@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import {
-  AttoPublicKey, AttoSignature, AttoTransaction, toAttoIndex,
+  AttoOpenBlock, AttoPublicKey, AttoSignature, AttoTransaction, toAttoIndex, type AttoBlock,
 } from '@attocash/commons-core';
 import { runDoctor } from '../doctor/doctor.js';
 import { parseAddress } from '../domain/address.js';
@@ -29,6 +29,7 @@ import { BackgroundReceiver } from '../wallet/background-receive.js';
 import { defaultSettings } from '../wallet/defaults.js';
 import { WalletLifecycle } from '../wallet/lifecycle.js';
 import { WalletReceiver } from '../wallet/receive.js';
+import { receiveIndexes } from '../wallet/receive-grants.js';
 import { derivedSigner, signingWallet } from '../wallet/signing.js';
 import type { AccountPool, ListRequest, ReceiveRequest, SendRequest, SpendingPolicy, StreamFilter, WalletAddress, WalletIdentity, WalletSettings } from '../wallet/types.js';
 import { WalletWork, type WorkExecution } from '../wallet/work.js';
@@ -110,7 +111,8 @@ export class AttoApplication {
       });
       this.receiver = new WalletReceiver({
         store: this.store, settings: () => this.settings(), address: (index, active) => this.address(index, active),
-        reader: () => this.reader(), seed: () => this.seed(), requireMcpWrite: () => this.requireMcpWrite(),
+        reader: () => this.reader(), seed: () => this.seed(),
+        requireReceive: (index, representative, block) => this.requireReceive(index, representative, block),
         requireAccountAvailable: index => this.ledger.assertAccountAvailable(index), work: this.work, receivingAllowed: this.receivingAllowed,
         internalMarketplaceReceiveSafety: this.internalMarketplaceReceiveSafety,
       });
@@ -119,10 +121,14 @@ export class AttoApplication {
         requireWrite: () => this.requireMcpWrite(), mcp: this.mcp,
         ...(this.internalMarketplaceReceiveSafety ? { requireAccountsAvailable: (indexes: number[]) => this.receiver.requireReceivesResolved(indexes) } : {}),
       }, this.market, this.work, options.sendRetry, options.onDestination);
-      this.auto = new AutoReceiver(() => ({
-        settings: !this.receivingAllowed() || (this.mcp && this.ledger.mcpAccess() !== 'spend') ? { ...this.settings(), autoReceive: false } : this.settings(),
-        addresses: this.addresses(),
-      }),
+      this.auto = new AutoReceiver(() => {
+        const settings = this.settings();
+        const addresses = this.addresses();
+        if (!this.receivingAllowed()) return { settings: { ...settings, autoReceive: false }, addresses };
+        if (!this.mcp || this.ledger.mcpAccess() === 'spend') return { settings, addresses };
+        const approved = receiveIndexes(this.store);
+        return { settings, addresses: addresses.filter(account => approved.includes(account.index)) };
+      },
         (index, hash) => this.receiver.receive({ index, hash }, true),
         event => options.onReceiveProgress?.(this.labels.decorate(event, this.settings().network) as ReceiveProgress));
     } catch (error) {
@@ -153,11 +159,29 @@ export class AttoApplication {
   private requireMcpWrite(): void {
     this.lifecycle.requireResetFinished();
     if (this.mcp && this.ledger.mcpAccess() !== 'spend') {
-      throw new AttoError('MCP_READ_ONLY', 'MCP has read-only access to this wallet. Propose limits and obtain local terminal approval to enable transactions.');
+      throw new AttoError('MCP_READ_ONLY', 'This operation requires MCP spending access. Propose limits and obtain local terminal approval.');
     }
+    this.authorizeMarketplaceWrite();
+  }
+
+  private requireReceive(index: number, representative?: string, block?: AttoBlock): void {
+    this.lifecycle.requireResetFinished();
+    if (this.mcp && this.ledger.mcpAccess() !== 'spend') {
+      if (!receiveIndexes(this.store).includes(index)) {
+        throw new AttoError('MCP_READ_ONLY', `Receiving at index ${index} requires a local receive grant or MCP spending access. To approve receiving only, run atto wallet receive grant ${index} in this profile’s local terminal.`);
+      }
+      if (representative !== undefined || (block instanceof AttoOpenBlock && block.representativeAddress.value !== this.settings().representative)) {
+        throw new AttoError('MCP_READ_ONLY', 'Receive-only access uses the configured representative. Omit the representative override.');
+      }
+    }
+    this.authorizeMarketplaceWrite();
+  }
+
+  private authorizeMarketplaceWrite(): void {
     if (this.internalMarketplaceAuthorizeWrite) {
       this.internalMarketplaceAuthorizeWrite({ initialized: Boolean(this.identity()), identity: this.identity() ?? null,
-        settings: this.settings(), addresses: this.addresses(), mcpAccess: this.ledger.mcpAccess(), pool: this.ledger.pool() });
+        settings: this.settings(), addresses: this.addresses(), mcpAccess: this.ledger.mcpAccess(), pool: this.ledger.pool(),
+        receiveIndexes: receiveIndexes(this.store) });
     }
   }
 
@@ -211,7 +235,7 @@ export class AttoApplication {
       proposal: this.ledger.reviewProposal(id, this.proposalWallet()), directory: this.store.directory,
       identity: this.identity() ?? null, network: this.settings().network,
       policy: this.ledger.policy(), mcpAccess: this.ledger.mcpAccess(), pool: this.ledger.pool(),
-      messageSigningIndexes: this.ledger.messageSigningIndexes(),
+      messageSigningIndexes: this.ledger.messageSigningIndexes(), receiveIndexes: receiveIndexes(this.store),
     }));
   }
 
@@ -312,7 +336,7 @@ export class AttoApplication {
   private async invoke(name: string, args: Record<string, unknown>): Promise<unknown> {
     switch (name) {
       case 'doctor': return runDoctor({ directory: this.store.directory, access: this.mcp ? 'mcp' : undefined, signal: this.doctorAbort.signal, globalDirectory: args.globalDirectory as boolean | undefined });
-      case 'wallet_status': return { directory: this.store.directory, initialized: Boolean(this.identity()), identity: this.identity() ?? null, settings: this.settings(), effectiveNodeBatchSize: resolveNodeBatchSize(this.settings()), addresses: this.addresses(), autoReceive: this.auto.status(), backgroundReceive: this.background.status(), mcpAccess: this.ledger.mcpAccess(), pool: this.ledger.pool(), messageSigningIndexes: this.ledger.messageSigningIndexes(), pendingSends: this.ledger.pending().map(({ id, hash, status }) => ({ requestId: id, hash, status })), resetPending: this.lifecycle.isResetPending() };
+      case 'wallet_status': return { directory: this.store.directory, initialized: Boolean(this.identity()), identity: this.identity() ?? null, settings: this.settings(), effectiveNodeBatchSize: resolveNodeBatchSize(this.settings()), addresses: this.addresses(), autoReceive: this.auto.status(), backgroundReceive: this.background.status(), mcpAccess: this.ledger.mcpAccess(), pool: this.ledger.pool(), receiveIndexes: receiveIndexes(this.store), messageSigningIndexes: this.ledger.messageSigningIndexes(), pendingSends: this.ledger.pending().map(({ id, hash, status }) => ({ requestId: id, hash, status })), resetPending: this.lifecycle.isResetPending() };
       case 'message_sign': return this.store.withWalletLock(async () => {
         this.requireMcpWrite();
         const index = args.index as number;
@@ -445,7 +469,12 @@ export class AttoApplication {
     else this.requireReady();
     if (!operation) throw new AttoError('UNKNOWN_OPERATION', 'Unknown Atto operation.');
     const args = parseOperation(operation, input);
-    if (operation.requiresWriteApproval) this.requireMcpWrite();
+    // The private receiver distinguishes signed recovery from a new write under the account lock.
+    if (operation.requiresWriteApproval && !(this.internalMarketplaceReceiveSafety && name === 'receive')) {
+      if (operation.name === 'receive' || operation.name === 'receive_all') {
+        this.requireReceive(args.index as number, args.representative as string | undefined);
+      } else this.requireMcpWrite();
+    }
     const call = (async () => {
       const result = await this.invoke(name, args);
       if (this.internalMarketplaceReceiveSafety && name === 'receive' && (result as { status?: unknown } | null)?.status === 'unknown') return result;

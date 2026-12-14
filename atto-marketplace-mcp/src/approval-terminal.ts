@@ -181,7 +181,8 @@ export async function approveMarketplaceController(requestPath: string, options:
   }
 }
 
-async function signApprovedRequest(request: MarketplaceProofApprovalRequest, native: {directory: string; network: string}): Promise<string> {
+export async function signApprovedRequest(request: MarketplaceProofApprovalRequest, native: {directory: string; network: string}): Promise<string> {
+  validateTypedApproval(request, {nativeNetwork: native.network});
   if (request.controller.network === 'ATTO') {
     const response = await signMarketplaceAttoController({ directory: native.directory, request, terminalConfirmed: true });
     return response.signature;

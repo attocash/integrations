@@ -133,6 +133,8 @@ function formatUnlabeledHumanResult(result: unknown, operation?: string): string
         status: result.resetPending ? 'Reset unfinished; run wallet reset to finish cleanup' : result.initialized ? 'Initialized' : 'Not initialized',
         address: record(result.identity) ? result.identity.address : null,
         network: result.settings.network,
+        explicitReceiveGrants: result.receiveIndexes,
+        agentReceiving: result.mcpAccess === 'spend' ? 'All saved accounts through spend access' : result.receiveIndexes,
         automaticReceiving: result.settings.autoReceive ? 'Enabled' : 'Disabled',
         ...(operation === 'wallet_status' ? { receivingInThisProcess: receiver.running, lastReceiveError: receiver.lastError, backgroundReceiver: result.backgroundReceive } : {}),
         representative: result.settings.representative,

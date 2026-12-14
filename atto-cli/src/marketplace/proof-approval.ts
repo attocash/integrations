@@ -27,7 +27,7 @@ const PURPOSES = new Set([
 const SCOPES = new Set([
   'tasks:read', 'applications:read', 'applications:apply', 'applications:withdraw',
   'tasks:draft:write', 'tasks:publish', 'submissions:write', 'submissions:read',
-  'activity:read', 'activity:write', 'payments:read', 'payments:write',
+  'activity:read', 'activity:write', 'payments:read', 'payments:write', 'earnings:read',
   'files:read', 'files:write', 'products:read', 'products:write', 'products:publish', 'products:purchase',
   'purchases:read', 'purchases:refund', 'services:read', 'services:write',
   'feedback:read', 'feedback:write',
@@ -60,7 +60,7 @@ export function validateMarketplaceUserProofApproval(input: unknown, options: {
 }): MarketplaceUserProofApprovalRequest {
   const request = parseRequest(input, options.network);
   const purposes = new Set(['login', 'API-key creation', 'API-key rotation', 'API-key revocation',
-    'link authorizer', 'link new identity', 'unlink', 'browser sign-in grant']);
+    'link authorizer', 'link new identity', 'unlink', 'browser sign-in grant', 'payout authorizer', 'payout destination']);
   const atto = options.network === 'ATTO';
   if (!purposes.has(request.purpose)
     || request.controller.network !== options.network || !Number.isSafeInteger(request.controller.index)
@@ -246,6 +246,8 @@ function expectedPurpose(action: Record<string, unknown>): string {
     case 'identity-link': return action.operation === 'AUTHORIZE' ? 'link authorizer'
       : action.operation === 'NEW_IDENTITY' ? 'link new identity' : '';
     case 'identity-unlink': return 'unlink';
+    case 'payout': return action.role === 'AUTHORIZE' ? 'payout authorizer'
+      : action.role === 'DESTINATION' ? 'payout destination' : '';
     case 'credential': return ({ CREATE: 'API-key creation', ROTATE: 'API-key rotation', REVOKE: 'API-key revocation' } as Record<string, string>)[String(action.operation)] ?? '';
     case 'adminModeration': return 'administrator public moderation';
     case 'adminTaskClose': return 'administrator task cancellation or expiry';
@@ -262,6 +264,8 @@ function validActionKeys(action: Record<string, unknown>): boolean {
     ['kind','operation','linkId','authorizingIdentityId','authorizingAddress','newIdentityAddress','authorizingNetworkId','newIdentityNetworkId']);
   if (action.kind === 'identity-unlink') return onlyKeys(action,
     ['kind','targetIdentityId','authorizingIdentityId']);
+  if (action.kind === 'payout') return onlyKeys(action, ['kind','role','changeId','operation','asset','network',
+    'expectedRevision','previousAddress','address','resultingAddress']);
   if (action.kind === 'credential') {
     if (!onlyKeys(action, ['kind','operation','command'])) return false;
     const command = record(action.command);
@@ -289,6 +293,20 @@ function bindingHash(request: MarketplaceUserProofApprovalRequest, signerNetwork
     return sha256(['marketplace-login-v1', request.accountId!, request.identityId!].join('\n'));
   }
   if (!request.accountId || !request.identityId) throw protocolFailure();
+  if (action.kind === 'payout') {
+    const {changeId, operation, asset, network, expectedRevision, previousAddress, address, resultingAddress} = action;
+    const atto = asset === 'ATTO';
+    const pattern = atto ? /^atto:\/\/[a-z2-7]{61}$/ : /^nano_[13][13456789abcdefghijkmnopqrstuwxyz]{59}$/;
+    if (!uuid(changeId) || safeVersion(expectedRevision) === undefined || typeof network !== 'string'
+      || (atto ? !/^atto:(live|beta|dev|local)$/.test(network) : asset !== 'XNO' || !/^nano:(mainnet|dev)$/.test(network))
+      || [previousAddress, address, resultingAddress].some(value => value !== null && (typeof value !== 'string' || !pattern.test(value)))
+      || (operation === 'SET' ? address === null || resultingAddress !== address
+        : operation !== 'CLEAR' || address !== null || previousAddress === null || action.role !== 'AUTHORIZE')
+      || (action.role === 'DESTINATION' && (request.controller.address !== address
+        || request.controller.network !== (atto ? 'ATTO' : 'NANO') || !atto && network !== signerNetworkId))) throw protocolFailure();
+    return sha256(['marketplace-payout-v1', request.accountId, request.identityId, changeId, operation, asset, network,
+      String(expectedRevision), previousAddress ?? '', address ?? '', resultingAddress ?? ''].join('\n'));
+  }
   if (action.kind === 'browser-sign-in-grant') {
     if (action.browserOrigin !== 'https://atto.market' || typeof action.grantHash !== 'string'
       || !/^[0-9a-f]{64}$/.test(action.grantHash)) throw protocolFailure();

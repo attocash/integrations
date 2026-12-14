@@ -1,7 +1,7 @@
 import { parseJsonObject } from './json.js';
 import {
   addressPublicKey, blake2bHash, canonicalAddress, canonicalHash, hexBytes, NanoStateBlock,
-  rawAmount, requiredDifficulty, upperHex, validWork,
+  MAX_RAW, rawAmount, requiredDifficulty, upperHex, validWork,
   verify, ZERO_HASH, type NanoNetwork,
 } from './protocol.js';
 
@@ -247,10 +247,15 @@ export class NanoRpcClient {
   }
 
   async receivableExists(hash: string): Promise<boolean> {
+    return (await this.sendInfo(hash, false)).pending;
+  }
+
+  private async sendInfo(hash: string, includeReceive: boolean) {
     const requestedHash = canonicalHash(hash);
     // Unlike the bounded account list, blocks_info proves pending status for
     // this exact SEND. Its pending option is supported by the native RPC.
-    const response = await this.call('blocks_info', { hashes: [requestedHash], json_block: 'true', pending: 'true' });
+    const response = await this.call('blocks_info', { hashes: [requestedHash], json_block: 'true', pending: 'true',
+      ...(includeReceive ? { receive_hash: 'true' } : {}) });
     try {
       const entries = Object.entries(objectValue(response.blocks));
       if (entries.length !== 1 || canonicalHash(entries[0]![0]) !== requestedHash) throw new NanoRpcError();
@@ -258,8 +263,37 @@ export class NanoRpcClient {
       if (value.pending !== '0' && value.pending !== '1') throw new NanoRpcError();
       const evidence = this.parseBlockEvidence(value, requestedHash);
       if (evidence.subtype !== 'send' || !this.validConfirmedBlock(evidence, evidence.blockAccount)) throw new NanoRpcError();
-      return value.pending === '1';
+      return { evidence, pending: value.pending === '1', value };
     } catch { throw new NanoRpcError(); }
+  }
+
+  private async previousBalance(block: NanoStateBlock): Promise<bigint> {
+    if (block.previous === ZERO_HASH) return 0n;
+    if (block.previous === (this.network === 'nano:dev' ? DEV_GENESIS_HASH : MAIN_GENESIS_HASH)) {
+      if (block.account !== (this.network === 'nano:dev' ? DEV_GENESIS_ACCOUNT : MAIN_GENESIS_ACCOUNT)) throw new NanoRpcError();
+      return MAX_RAW;
+    }
+    const previous = await this.blockInfo(block.previous);
+    if (!previous || !this.validConfirmedBlock(previous, block.account)) throw new NanoRpcError();
+    return previous.block.balance;
+  }
+
+  /** The node's receive_hash is a lookup hint. Verify both signed balance changes independently. */
+  async inspectReceipt(hash: string, address: string, amount: bigint): Promise<
+    { state: 'CREDITED'; receiveHash: string } | { state: 'PENDING_RECEIPT' } | { state: 'UNKNOWN' }
+  > {
+    const { evidence: { block: send }, pending, value } = await this.sendInfo(hash, true);
+    if (amount <= 0n || send.link !== upperHex(addressPublicKey(address)) ||
+        await this.previousBalance(send) - send.balance !== amount) throw new NanoRpcError();
+    const receiveHash = value.receive_hash == null || value.receive_hash === ''
+      ? ZERO_HASH : canonicalHash(textField(value, 'receive_hash'));
+    if (receiveHash === ZERO_HASH) return { state: pending ? 'PENDING_RECEIPT' : 'UNKNOWN' };
+    if (pending) throw new NanoRpcError();
+    const receipt = await this.blockInfo(receiveHash);
+    if (!receipt || !this.validConfirmedBlock(receipt, address) || receipt.block.link !== send.hash ||
+        !(receipt.subtype === 'receive' || (receipt.subtype === 'open' && receipt.block.previous === ZERO_HASH)) ||
+        receipt.block.balance - await this.previousBalance(receipt.block) !== amount) throw new NanoRpcError();
+    return { state: 'CREDITED', receiveHash };
   }
 
   validConfirmedBlock(evidence: NanoBlockEvidence, account: string): boolean {

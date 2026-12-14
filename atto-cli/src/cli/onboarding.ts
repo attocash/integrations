@@ -37,6 +37,7 @@ function showProposal(review: Awaited<ReturnType<AttoApplication['reviewLimitsPr
     `Proposal: ${JSON.stringify(proposal.id)} (${proposal.status})`,
     `Expires: ${new Date(proposal.expiresAt).toISOString()}`,
     ...(review.mcpAccess !== 'read-only' || proposal.access !== 'read-only' ? [`MCP access: ${review.mcpAccess} → ${proposal.access}`] : []),
+    ...(review.receiveIndexes.length ? [`Explicit receive grants stay active on indexes ${review.receiveIndexes.join(', ')}.`] : []),
     `Current limits: ${formatPolicy(review.policy)}`,
     `Requested limits: ${formatPolicy(proposal.policy)}`,
     `Current pool: indexes ${review.pool.indexes.join(', ')}; consolidation ${review.pool.consolidate ? 'enabled' : 'disabled'}`,

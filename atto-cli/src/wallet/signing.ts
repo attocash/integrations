@@ -61,6 +61,7 @@ export async function signingWallet(
   suppliedWorker?: BlockWorker,
   retry?: SendRetry,
   beforePublish?: (transaction: AttoTransaction) => void | Promise<void>,
+  withSigningLock?: <T>(sign: () => Promise<T>) => Promise<T>,
 ) {
   const client = new AttoNodeClientAsyncBuilder(settings.nodeUrl).build();
   const worker = suppliedWorker ?? new AttoWorkerAsyncBuilder(settings.workerUrl).cached(false).timeoutSeconds(60n).build();
@@ -100,8 +101,12 @@ export async function signingWallet(
     if (block.address.value !== address.value) throw new AttoError('ACCOUNT_MISMATCH', 'The constructed block belongs to a different wallet account.');
     if (block.network.name !== settings.network) throw new AttoError('NETWORK_MISMATCH', 'Account network differs from the configured wallet network.');
     if (!block.isValid()) throw new AttoError('INVALID_TRANSACTION', 'The constructed transaction is invalid.');
-    await beforeSign(block);
-    const signature = await signer.signBlock(block);
+    const sign = async () => {
+      await beforeSign(block);
+      if (!signer) throw new AttoError('WALLET_CLOSED', 'This signing operation is closed.');
+      return signer.signBlock(block);
+    };
+    const signature = await (withSigningLock ? withSigningLock(sign) : sign());
     const work = await retryNetwork(() => suppliedWorker ? suppliedWorker.workBlock(block, retry?.signal) : worker.workBlock(block), retry);
     const transaction = new AttoTransaction(block, signature, work);
     if (!await transaction.isValid()) throw new AttoError('INVALID_TRANSACTION', 'The signed transaction is invalid.');
