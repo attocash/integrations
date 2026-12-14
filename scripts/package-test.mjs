@@ -222,6 +222,7 @@ try {
   await verifyCli(cliDirectory, pairPrefix, false);
   await verifyMarketplace(marketplaceDirectory, cliDirectory);
   const mcp = await manifest(mcpDirectory);
+  assert.equal(mcp.mcpName, 'io.github.attocash/wallet-mcp');
   assert.equal(mcp.dependencies['@attocash/cli'], cliManifest.version);
   assert.equal(mcp.bundleDependencies, undefined);
   assert.deepEqual(mcp.bin, { 'atto-mcp': 'dist/main.js' });

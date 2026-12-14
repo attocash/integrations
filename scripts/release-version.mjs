@@ -23,7 +23,8 @@ export function prepareRelease(version, directory = repository) {
   const cli = readJson(directory, 'atto-cli/package.json');
   const mcp = readJson(directory, 'atto-mcp/package.json');
   const marketplace = readJson(directory, 'atto-marketplace-mcp/package.json');
-  const server = readJson(directory, 'atto-marketplace-mcp/server.json');
+  const walletServer = readJson(directory, 'atto-mcp/server.json');
+  const marketplaceServer = readJson(directory, 'atto-marketplace-mcp/server.json');
   const nano = readJson(directory, 'atto-marketplace-nano-adapter/package.json');
   const lock = readJson(directory, 'package-lock.json');
   const cliLock = lock?.packages?.['atto-cli'];
@@ -36,7 +37,6 @@ export function prepareRelease(version, directory = repository) {
       || cli?.name !== '@attocash/cli' || mcp?.name !== '@attocash/mcp'
       || typeof mcp.dependencies?.['@attocash/cli'] !== 'string'
       || marketplace?.name !== '@attocash/marketplace-mcp' || marketplace.dependencies?.['@attocash/cli'] !== cli.version
-      || server?.name !== marketplace.mcpName || server?.packages?.[0]?.identifier !== marketplace.name
       || nano?.name !== '@attocash/atto-marketplace-nano-adapter' || nano.dependencies?.['@attocash/cli'] !== cli.version
       || nanoLock?.name !== nano.name || nanoLock.version !== nano.version
       || nanoLock.dependencies?.['@attocash/cli'] !== cli.version
@@ -47,11 +47,17 @@ export function prepareRelease(version, directory = repository) {
     throw new Error('Expected the private integrations workspace and its version 3 package lock.');
   }
 
+  for (const [server, pkg] of [[walletServer, mcp], [marketplaceServer, marketplace]]) {
+    if (!pkg.mcpName || server?.name !== pkg.mcpName || server?.packages?.[0]?.identifier !== pkg.name) {
+      throw new Error(`MCP Registry manifest does not match ${pkg.name}.`);
+    }
+    server.version = version;
+    server.packages[0].version = version;
+  }
+
   cli.version = version;
   mcp.version = version;
   marketplace.version = version;
-  server.version = version;
-  server.packages[0].version = version;
   mcp.dependencies['@attocash/cli'] = version;
   marketplace.dependencies['@attocash/cli'] = version;
   nano.dependencies['@attocash/cli'] = version;
@@ -70,8 +76,9 @@ export function prepareRelease(version, directory = repository) {
   for (const [file, value] of [
     ['atto-cli/package.json', cli],
     ['atto-mcp/package.json', mcp],
+    ['atto-mcp/server.json', walletServer],
     ['atto-marketplace-mcp/package.json', marketplace],
-    ['atto-marketplace-mcp/server.json', server],
+    ['atto-marketplace-mcp/server.json', marketplaceServer],
     ['atto-marketplace-nano-adapter/package.json', nano],
     ['package-lock.json', lock],
   ]) {

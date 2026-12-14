@@ -1,0 +1,23 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.attocash/wallet-mcp",
+  "title": "Atto Wallet",
+  "description": "Check balances, monitor incoming payments and send ATTO within locally approved spending limits.",
+  "websiteUrl": "https://atto.cash/docs/integration/mcp",
+  "repository": {
+    "url": "https://github.com/attocash/integrations",
+    "source": "github",
+    "subfolder": "atto-mcp"
+  },
+  "version": "0.0.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@attocash/mcp",
+      "version": "0.0.0",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

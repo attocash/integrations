@@ -94,7 +94,8 @@ jobs:
           mv "./attocash-cli-$RELEASE_VERSION.tgz" artifacts/
           mv "./attocash-mcp-$RELEASE_VERSION.tgz" artifacts/
           mv "./attocash-marketplace-mcp-$RELEASE_VERSION.tgz" artifacts/
-          cp atto-marketplace-mcp/server.json artifacts/
+          cp atto-mcp/server.json artifacts/wallet.json
+          cp atto-marketplace-mcp/server.json artifacts/marketplace.json
       - uses: actions/upload-artifact@v4
         with:
           name: atto-release-packages
@@ -207,8 +208,16 @@ jobs:
             });
 
   registry:
-    name: Publish Atto Marketplace to the official MCP Registry
+    name: Publish Atto ${{ matrix.server }} to the official MCP Registry
     needs: publish
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - server: Wallet
+            manifest: wallet.json
+          - server: Marketplace
+            manifest: marketplace.json
     runs-on: ubuntu-latest
     timeout-minutes: 12
     permissions:
@@ -228,7 +237,9 @@ jobs:
           echo "$PUBLISHER_SHA256  $archive" | sha256sum --check
           tar -xzf "$archive" mcp-publisher
       - name: Publish the released npm version with GitHub OIDC
+        env:
+          MANIFEST: artifacts/${{ matrix.manifest }}
         run: |
-          ./mcp-publisher wait-for-npm --timeout 5m artifacts/server.json
+          ./mcp-publisher wait-for-npm --timeout 5m "$MANIFEST"
           ./mcp-publisher login github-oidc
-          ./mcp-publisher publish --skip-existing artifacts/server.json
+          ./mcp-publisher publish --skip-existing "$MANIFEST"
