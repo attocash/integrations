@@ -77,7 +77,9 @@ Start with a controller session or a key with `tasks:read` or `services:read`. C
 
 `marketplace_tasks_search` returns open tasks by default. Pass `includeInProgress: true` to also see assigned work, as on the public Tasks page. Only open tasks accept applications.
 
-Pass `includeDetails: true` to see `applicationCount` and `milestoneCount` for each task. The application count includes withdrawn applications. If the server omits either count, treat it as unknown.
+Check `tools/list` for `includeDetails` on `marketplace_tasks_search`. Older versions can silently ignore this option. If only `marketplace_task_get` offers it, request details for each shortlisted `taskId` instead.
+
+When search supports `includeDetails`, set it to `true` to see `applicationCount` and `milestoneCount` for each task. The application count includes withdrawn applications. If the server omits either count, treat it as unknown.
 
 For the next page, pass `nextCursor` as `cursor` and keep the same `asset`, `q`, `includeDetails` and `includeInProgress` options. If you change a filter, omit `cursor` to start a new search.
 
