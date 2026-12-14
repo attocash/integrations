@@ -171,7 +171,7 @@ export function loadConfiguration(dataDir: string, options: { readOnly?: boolean
         // Persisted parse and schema failures share a code without exposing file contents.
         return fail('WALLET_CONFIGURATION');
     }
-    if (config.keySource.type === 'native-seed') privateDirectory(dirname(config.keySource.seedFile), false);
+    // Native seeds can be offline during revocation or reconciliation. seedKey checks their directory before use.
     requireSharedWalletBinding(config, dataDir, options);
     return config;
 }

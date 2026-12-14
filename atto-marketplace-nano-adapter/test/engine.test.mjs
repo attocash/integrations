@@ -7,6 +7,7 @@ import { tmpdir } from '../../test/support/temporary-directory.mjs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { NanoWallet, provisionNanoWallet, inspectNanoWallet, approveNanoWalletPolicy, verifyNanoMessage, derivePrivateKey, publicKey, addressFromPublicKey, addressPublicKey, NanoStateBlock, ZERO_HASH, upperHex, validWork } from '../dist/index.js';
 import { canonical, sha256 } from '../dist/configuration.js';
 import { NanoJournal } from '../dist/journal.js';
@@ -830,6 +831,44 @@ test('a native receive-only grant opens the reviewed account and leaves payment 
     assert.equal(f.published.length,1);
 });
 
+test('a concurrent Nano revocation can commit only after the synchronous signing check returns', async t => {
+    // Given a receive-only grant and a separate terminal writer.
+    const f = await fixture(t, {grants:{externalTransfers:false, controllerPurposes:[]}});
+    const config = nanoAdapter.loadConfiguration(f.dir);
+    nanoAdapter.setNanoReceiveGrant({directory:f.dir,address:f.source,index:1,network:'nano:dev',enabled:true,terminalConfirmed:true});
+    const writer = new DatabaseSync(join(f.dir,'receive.sqlite3'));
+    try {
+        // When revocation races with the authorized callback, the writer cannot commit yet.
+        nanoAdapter.withNanoReceivePermission(f.dir, config, allowed => {
+            assert.equal(allowed,true);
+            writer.exec('BEGIN IMMEDIATE; DELETE FROM receive_grant');
+            assert.throws(() => writer.exec('COMMIT'), {errcode:5});
+        });
+        // Then revocation commits and the next signing check sees the change.
+        writer.exec('COMMIT');
+        assert.equal(nanoAdapter.nanoReceiveAllowed(f.dir,config),false);
+    } finally { writer.close(); }
+});
+
+test('a grant that cannot enforce revocation is unavailable for new signatures and terminal approval', async t => {
+    // Given an approved receive-only wallet whose binding still matches.
+    const f = await fixture(t, {grants:{externalTransfers:false, controllerPurposes:[]}});
+    const config = nanoAdapter.loadConfiguration(f.dir);
+    const grant = {directory:f.dir,address:f.source,index:1,network:'nano:dev',enabled:true,terminalConfirmed:true};
+    nanoAdapter.setNanoReceiveGrant(grant);
+    assert.equal(nanoAdapter.nanoReceiveAllowed(f.dir,config),true);
+    // When the grant table has an unexpected trigger that would silently discard revocation.
+    const db = new DatabaseSync(join(f.dir,'receive.sqlite3'));
+    try { db.exec('CREATE TRIGGER keep_grant BEFORE DELETE ON receive_grant BEGIN SELECT RAISE(IGNORE); END'); }
+    finally { db.close(); }
+    // Then inspection fails closed and neither signing nor a misleading successful revoke is possible.
+    assert.equal(nanoAdapter.nanoReceiveAllowed(f.dir,config),false);
+    await assert.rejects(f.open().call('receive',{network:grant.network,hash:'AB'.repeat(32)}),{code:'PERMISSION_DENIED'});
+    assert.equal(f.pinCount,0);
+    assert.throws(() => nanoAdapter.reviewNanoReceiveGrant(f.dir,config),{code:'WALLET_CONFIGURATION'});
+    assert.throws(() => nanoAdapter.setNanoReceiveGrant({...grant,enabled:false}),{code:'WALLET_CONFIGURATION'});
+});
+
 test('revoking the receive-only grant during work prevents signing and old settings cannot restore it', async t => {
     const f = await fixture(t, {grants:{externalTransfers:false, controllerPurposes:[]}});
     const grant = {directory:f.dir,address:f.source,index:1,network:'nano:dev',terminalConfirmed:true};
@@ -875,7 +914,8 @@ test('receive succeeds after the rolling limit drops below recent outgoing spend
     assert.equal(f.published.length, 2);
 });
 
-test('receive rechecks local authority after asynchronous work and retains signed recovery after revocation', async t => {
+test('receive rechecks authority after work and requires reapproval to rebroadcast an unresolved candidate', async t => {
+    // Given a legacy transfer grant that is revoked while work is in flight.
     const f = await fixture(t), send = fundingSend(f), wallet = f.open();
     t.after(() => wallet.close());
     f.rpc.receivableExists = async hash => hash === send.hash;
@@ -903,10 +943,22 @@ test('receive rechecks local authority after asynchronous work and retains signe
     await approveNanoWalletPolicy({ dataDir: f.dir,
         grants: { externalTransfers: false, controllerPurposes: [] },
         limits: { maxPaymentAtomic: '100', rolling24hAtomic: '100' }, terminalConfirmed: true });
+    // When the node has no evidence of the original broadcast after revocation.
     f.mode = 'confirm';
-    const replay = await wallet.call('receive', args);
+    wallet.close();
+    const retry = f.open();
+    const observation = await retry.call('receive', args);
+    // Then the same candidate stays pending until permission is restored.
+    assert.equal(observation.state, 'UNKNOWN');
+    assert.equal(observation.sendHash, first.sendHash);
+    assert.equal(f.published.length, 1);
+    await approveNanoWalletPolicy({dataDir:f.dir,grants:f.grants,
+        limits:{maxPaymentAtomic:'100',rolling24hAtomic:'100'},terminalConfirmed:true});
+    const replay = await retry.call('receive', args);
     assert.equal(replay.sendHash, first.sendHash);
     assert.equal(replay.state, 'CONFIRMED');
+    assert.equal(f.published.length, 2);
+    assert.deepEqual(f.published[1].toWire(), f.published[0].toWire());
 });
 
 test('external transfer and status expose immutable destination, amount and selected index', async t => {

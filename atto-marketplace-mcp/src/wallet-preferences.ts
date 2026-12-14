@@ -1,3 +1,4 @@
+import { validateWalletPath } from './private-directory.js';
 import { constants, type DatabaseSync } from 'node:sqlite';
 import { assertWalletDirectory, MarketplaceProfileStore, ProfileError } from './profile-store.js';
 import { AttoAddress } from '@attocash/commons-core';
@@ -30,16 +31,20 @@ const schema = `CREATE TABLE wallet_selection (
 
 /** Reads public paths only. An absent home/database/selection stays absent. */
 export function readWalletSelection(home: string): WalletSelection | undefined {
+  const selection = readWalletMetadata(home);
+  if (selection) validateDirectories(selection);
+  return selection;
+}
+
+/** Recovery may need only one of the stored roles. Never open an unrelated wallet here. */
+export function readWalletMetadata(home: string): WalletSelection | undefined {
   if (!assertWalletDirectory(home, true)) return undefined;
   let db: DatabaseSync | undefined;
   try {
     db = MarketplaceProfileStore.openWalletPreferences(home, true);
     if (!db) return undefined;
     restrictPreferencesAccess(db);
-    if (!validateSchema(db)) return undefined;
-    const selection = readSelection(db);
-    if (selection) validateDirectories(selection);
-    return selection;
+    return walletMetadataFrom(db);
   } catch (error) { throw selectionError(error); }
   finally { db?.close(); }
 }
@@ -64,7 +69,7 @@ export async function saveWalletSelection(home: string, patch: Partial<WalletSel
     if (selected.attoAccess && !selected.attoDirectory) throw selectionError();
     // A shared controller follows the primary wallet; only a separate role needs its own pointer.
     if (selected.nanoControllerDirectory === selected.nanoDirectory) delete selected.nanoControllerDirectory;
-    validateDirectories(selected);
+    if (patch.attoAccess && !patch.attoDirectory) assertWalletDirectory(selected.attoDirectory!);
     db.prepare(`INSERT INTO wallet_selection(singleton,version,atto_directory,nano_directory,nano_controller_directory,atto_access)
       VALUES(1,1,?,?,?,?) ON CONFLICT(singleton) DO UPDATE SET atto_directory=excluded.atto_directory,
       nano_directory=excluded.nano_directory,nano_controller_directory=excluded.nano_controller_directory,
@@ -112,6 +117,10 @@ function validateAttoAccess(value: unknown): asserts value is AttoWalletAccess {
   catch { throw selectionError(); }
 }
 
+export function walletMetadataFrom(db: DatabaseSync): WalletSelection | undefined {
+  return validateSchema(db) ? readSelection(db) : undefined;
+}
+
 function validateSchema(db: DatabaseSync): boolean {
   const objects = db.prepare(`SELECT type,name,tbl_name,sql FROM sqlite_master
     WHERE name='wallet_selection' OR tbl_name='wallet_selection'`).all() as Array<{type: string; name: string; tbl_name: string; sql: string}>;
@@ -135,6 +144,7 @@ function readSelection(db: DatabaseSync): WalletSelection | undefined {
     const value = row[column];
     if (value !== null) {
       if (typeof value !== 'string') throw selectionError();
+      validateWalletPath(value);
       selection[field] = value;
     }
   }
@@ -149,13 +159,14 @@ function readSelection(db: DatabaseSync): WalletSelection | undefined {
   return selection;
 }
 
-function restrictPreferencesAccess(db: DatabaseSync): void {
+export function restrictPreferencesAccess(db: DatabaseSync, writable: 'wallet_selection' | 'earning_wallets' = 'wallet_selection'): void {
   // Defense in depth: even a malicious view/trigger cannot read credentials or modify profile/journal tables.
   db.setAuthorizer((action, table, _column, database, triggerOrView) => {
     if (triggerOrView !== null || (database !== null && database !== 'main')) return constants.SQLITE_DENY;
+    if (action === constants.SQLITE_READ && table === 'wallet_selection') return constants.SQLITE_OK;
     if ([constants.SQLITE_READ, constants.SQLITE_INSERT, constants.SQLITE_UPDATE, constants.SQLITE_DELETE].includes(action)
-      && !['wallet_selection', 'sqlite_master', 'sqlite_schema'].includes(table ?? '')) return constants.SQLITE_DENY;
-    if (action === constants.SQLITE_CREATE_TABLE && table !== 'wallet_selection') return constants.SQLITE_DENY;
+      && ![writable, 'sqlite_master', 'sqlite_schema'].includes(table ?? '')) return constants.SQLITE_DENY;
+    if (action === constants.SQLITE_CREATE_TABLE && table !== writable) return constants.SQLITE_DENY;
     if ([constants.SQLITE_ATTACH, constants.SQLITE_DETACH, constants.SQLITE_ALTER_TABLE, constants.SQLITE_DROP_TABLE,
       constants.SQLITE_CREATE_VIEW, constants.SQLITE_CREATE_TRIGGER, constants.SQLITE_CREATE_VTABLE].includes(action)) return constants.SQLITE_DENY;
     return constants.SQLITE_OK;

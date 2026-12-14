@@ -82,6 +82,18 @@ export function readSpendingPolicy(store: Pick<StateStore, 'get'>): SpendingPoli
   return policy;
 }
 
+export function readMcpAccess(store: Pick<StateStore, 'get'>): McpAccess {
+  const access = store.get<McpAccess>(ACCESS_KEY) ?? 'read-only';
+  if (access !== 'read-only' && access !== 'spend') throw new AttoError('INVALID_STATE', 'The saved MCP access setting is invalid.');
+  return access;
+}
+
+export function readAccountPool(store: Pick<StateStore, 'get'>): AccountPool {
+  const pool = store.get<AccountPool>(POOL_KEY) ?? { indexes: [0], consolidate: false };
+  validateAccountPool(pool);
+  return pool;
+}
+
 /** Owns persisted spending policy, MCP access, account pool, message-signing grants, and proposals. */
 export class SpendingAuthority {
   constructor(private readonly store: StateStore) {}
@@ -96,15 +108,11 @@ export class SpendingAuthority {
   }
 
   mcpAccess(): McpAccess {
-    const access = this.store.get<McpAccess>(ACCESS_KEY) ?? 'read-only';
-    if (access !== 'read-only' && access !== 'spend') throw new AttoError('INVALID_STATE', 'The saved MCP access setting is invalid.');
-    return access;
+    return readMcpAccess(this.store);
   }
 
   pool(): AccountPool {
-    const pool = this.store.get<AccountPool>(POOL_KEY) ?? { indexes: [0], consolidate: false };
-    validateAccountPool(pool);
-    return pool;
+    return readAccountPool(this.store);
   }
 
   messageSigningIndexes(): number[] {

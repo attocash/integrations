@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -69,6 +69,8 @@ test('earnings keep the original payer and previous recipients scoped to the rev
     assert.equal(readEarningWallet(home,{...profile,...change},'XNO',first.address),undefined);
   }
   const historical = earning(first.address);
+  await assert.rejects(callWallet({...historical,MARKETPLACE_MCP_WALLET_HOST_COMMAND:join(home,'custom')},identity('XNO')),
+    {code:'WALLET_SETUP_REQUIRED'});
   const database = join(home,'profiles.sqlite'), before = await readFile(database);
   const files = await readdir(first.directory);
   const {directory:ignored, ...publicFirst} = first;
@@ -88,7 +90,9 @@ test('earnings keep the original payer and previous recipients scoped to the rev
     await assert.rejects(executeWalletRequest(request,earning(payer.address)),{code:'PERMISSION_DENIED'});
     await assert.rejects(callWallet(historical,request),{code:'PERMISSION_DENIED'});
   }
+  if (process.platform !== 'win32') await chmod(next.directory,0o755);
   await saveEarningWallet(home,profile,first,false,true);
+  if (process.platform !== 'win32') await chmod(next.directory,0o700);
   assert.deepEqual(readEarningWallet(home,profile,'XNO'),next);
   await assert.rejects(executeWalletRequest(receive,historical),{code:'PERMISSION_DENIED'});
   assert.deepEqual((await executeWalletRequest(identity('XNO'),earning())).permissions,receiveOnly);
@@ -106,6 +110,7 @@ test('earnings keep the original payer and previous recipients scoped to the rev
 
 test('the private ATTO host receives only at the separately approved index and leaves the payer unchanged',
   {timeout:30000,skip:process.platform !== 'linux' && 'Uses a disposable secret-tool fixture.'}, async t => {
+    // Given a receive-only wallet at an index outside the payer pool.
     terminal(t);
     const f = await fixture(t,[10,0]);
     const incoming = await f.app.call('send',{index:0,destination:f.addresses[1].address,amount:'1',unit:'RAW',requestId:'earnings'});
@@ -130,19 +135,43 @@ test('the private ATTO host receives only at the separately approved index and l
     assert.equal(selected.index,1);
     assert.equal((await executeWalletRequest(identity(asset),env)).index,0);
     const receive = {asset,operation:'receive',input:{network,hash:incoming.hash}};
-    await assert.rejects(executeWalletRequest(receive,env),{code:'PERMISSION_DENIED'});
+    await assert.rejects(callWallet(env,receive),{code:'PERMISSION_DENIED'});
     await assert.rejects(executeWalletRequest({...receive,input:{...receive.input,representative:f.recipient.address}},earnings),
       {code:'INVALID_REQUEST'});
+    // When the node accepts the receive but loses the acknowledgement, then the operator revokes the grant.
+    f.state.failPublication = 2;
+    f.state.hideHashLookup = true;
+    const pending = await callWallet(earnings,receive);
+    assert.equal(pending.state,'PENDING');
+    await saveEarningWallet(home,profile,wallet,false,true);
+    await rm(secret);
+    assert.deepEqual(await callWallet(earnings,receive),pending);
+    f.state.hideHashLookup = false;
     const received = await callWallet(earnings,receive);
+    // Then the host recovers only the original signed candidate without a key or another publication.
     assert.equal(received.state,'SETTLED');
+    assert.equal(received.hash,pending.hash);
     assert.equal(received.sendHash,incoming.hash);
     assert.equal(received.address,wallet.address);
     assert.equal(received.amountAtomic,'1');
     assert.equal(f.state.publicationAttempts.length,2);
     assert.deepEqual(readWalletSelection(home),payer);
-    await saveEarningWallet(home,profile,wallet,false,true);
-    await assert.rejects(executeWalletRequest(receive,earnings),{code:'PERMISSION_DENIED'});
+    assert.deepEqual(await callWallet(earnings,receive),received);
+    const fresh = {...receive,input:{network,hash:'AB'.repeat(32)}};
+    await assert.rejects(callWallet(earnings,fresh),{code:'PERMISSION_DENIED'});
     await f.approve({indexes:[0],consolidate:false},'spend');
     assert.equal((await executeWalletRequest(identity(asset),env)).permissions.receive,true);
     assert.equal((await executeWalletRequest(identity(asset),earnings)).permissions.receive,false);
+    await assert.rejects(executeWalletRequest(fresh,earnings),{code:'PERMISSION_DENIED'});
+    assert.equal(f.state.publicationAttempts.length,2);
   });
+
+test('uninitialized ATTO recipient reads never create wallet state',async t=>{
+  const home=await mkdtemp(join(tmpdir(),'uninitialized-earning-'));
+  t.after(()=>rm(home,{recursive:true,force:true}));
+  const env=earningWalletEnvironment({MARKETPLACE_MCP_HOME:home,MARKETPLACE_MCP_ATTO_WALLET_DATA_DIR:home},profile,'ATTO');
+  for(const operation of ['identity.list','balance.get','receivable.list']){
+    await assert.rejects(executeWalletRequest({asset:'ATTO',operation,input:{network:'atto:live'}},env),{code:'WALLET_SETUP_REQUIRED'});
+  }
+  assert.deepEqual(await readdir(home),[]);
+});

@@ -52,9 +52,9 @@ export async function signNanoControllerProof(input: {
 
 /** Both networks cross the same private Node stdio boundary. */
 export async function callWallet(env: NodeJS.ProcessEnv, request: WalletRequest, workProvider?: NanoWorkProvider): Promise<Record<string, unknown>> {
-  const target = checkEarningOperation(env, request);
+  checkEarningOperation(env, request);
   // Only the bundled host enforces the earnings account pin before signing.
-  const configured = target ? undefined : env.MARKETPLACE_MCP_WALLET_HOST_COMMAND;
+  const configured = env.MARKETPLACE_MCP_WALLET_HOST_COMMAND;
   if (configured && (!isAbsolute(configured) || configured.length>4096 || /[\0\r\n]/.test(configured))) {
     throw new ProfileError('WALLET_SETUP_REQUIRED','Use an absolute path for the private wallet host.');
   }

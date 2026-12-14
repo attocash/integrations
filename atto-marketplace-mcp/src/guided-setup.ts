@@ -2,16 +2,19 @@ import { takeJsonFlag, terminalText, writeTerminalResult } from './terminal-outp
 import {isDeepStrictEqual} from 'node:util';
 import type {DeferredWalletPlan} from './wallet-plan.js';
 import {fileURLToPath} from 'node:url';
-import {inspectNanoWallet,loadConfiguration} from '@attocash/atto-marketplace-nano-adapter';
+import {readEarningWallet} from './earning-wallet.js';
+import {attoCanSpend,nanoCanSpend,localWallet,readiness} from './earning-readiness.js';
+import {reviewedAttoPermissions} from './wallet-access.js';
+import {inspectNanoWallet,loadConfiguration,nanoReceiveAllowed} from '@attocash/atto-marketplace-nano-adapter';
 import {MarketplaceProfileStore,ProfileError} from './profile-store.js';
 import {readWalletSelection,saveWalletSelection,type WalletSelection} from './wallet-preferences.js';
 import {ensurePrivateDirectory} from './private-directory.js';
-import {managedWalletEnvironment} from './wallet-home.js';
+import {managedWalletEnvironment,walletEnvironmentFrom} from './wallet-home.js';
 import {setupAttoWalletInteractive,prepareAttoWalletInteractive,type AttoDeferredWalletPlan,type AttoSetupResult} from './atto-setup.js';
 import {setupNanoWalletInteractive,prepareNanoWalletInteractive} from './nano-setup.js';
 import {runSetup,isUnknownSetupState,unknownSetupOutcome,expiredUnsignedLoginApproval,type WalletConsentIntent} from './setup.js';
 import {marketplaceCommand,shellQuote} from './shell-quote.js';
-import {inspectMarketplaceWalletSetup,marketplacePaymentsUsable} from '@attocash/cli/internal-marketplace';
+import {inspectMarketplaceWalletSetup} from '@attocash/cli/internal-marketplace';
 import {defaultMarketplaceHome,defaultMarketplaceProfile,marketplaceConnection,productionMarketplaceOrigin} from './defaults.js';
 import {approveMarketplaceController} from './approval-terminal.js';
 import {approvalRequestPath} from './approval-files.js';
@@ -76,11 +79,11 @@ export async function runGuidedSetup(argv:string[],env:NodeJS.ProcessEnv,prompt:
   if(existing&&reauthenticate){
     if(!await yesNo(prompt,'Reconnect this profile using its original account and controller?',true))throw new ProfileError('CANCELLED','The original profile and payment journals were preserved.');
     await connectWithTerminalApproval(['--profile',profile,'--home',home,'--reauthenticate'],{...env,...managedWalletEnvironment(home,{})},home,profile,prompt,selected.json);
-    await reportReady(home,profile,selected.json);return;
+    await reportReady(home,profile,selected.json,env);return;
   }
   if(existing){
     process.stderr.write(`Marketplace profile ${profile} is already configured. Its account and controller are preserved. Use wallet setup to change an explicitly selected wallet.\n`);
-    await reportReady(home,profile,selected.json);return;
+    await reportReady(home,profile,selected.json,env);return;
   }
   if(pendingSetup&&JSON.parse(pendingSetup.privatePayload).walletConsent){
     if(expiredUnsigned){
@@ -90,7 +93,7 @@ export async function runGuidedSetup(argv:string[],env:NodeJS.ProcessEnv,prompt:
     }
     if(!pendingSetup)throw new ProfileError('SETUP_STATE','The pending combined review is unavailable.');
     await runSingleApprovalSetup({home,profile,env,prompt,json:selected.json,pending:pendingSetup});
-    await reportReady(home,profile,selected.json);return;
+    await reportReady(home,profile,selected.json,env);return;
   }
   if(pending){
     if(!await yesNo(prompt,expiredUnsigned?'The login approval expired. Request a fresh approval for this wallet?':'Resume this profile’s saved Marketplace setup?',true))throw new ProfileError('CANCELLED','Pending Marketplace setup was preserved.');
@@ -101,14 +104,14 @@ export async function runGuidedSetup(argv:string[],env:NodeJS.ProcessEnv,prompt:
     if(expiredUnsigned)await runSetup(['--profile',profile,'--home',home,'--complete'],resumeEnv,{quiet:true});
     await connectWithTerminalApproval(['--profile',profile,'--home',home,'--complete'],resumeEnv,home,profile,prompt,selected.json);
     const resumed=await MarketplaceProfileStore.open(home);
-    try{if(resumed.listProfileIds().includes(profile))await reportReady(home,profile,selected.json);}finally{resumed.close();}
+    try{if(resumed.listProfileIds().includes(profile))await reportReady(home,profile,selected.json,env);}finally{resumed.close();}
     return;
   }
   const {origin,audience}=marketplaceConnection(options);
   process.stderr.write(`Marketplace [${productionMarketplaceOrigin}]: ${terminalText(origin)}\nProfile: ${profile}\nConfiguration: ${terminalText(home)}\n`);
   if(!options.advanced){
     await runSingleApprovalSetup({home,profile,env:effectiveEnv,prompt,json:selected.json,origin,audience});
-    await reportReady(home,profile,selected.json);return;
+    await reportReady(home,profile,selected.json,env);return;
   }
   const continueCommand=`${marketplaceCommand} setup --home ${shellQuote(home)} --profile ${shellQuote(profile)} --origin ${shellQuote(origin)} --audience ${shellQuote(audience)}${options.advanced?' --advanced':''}`;
   let atto:AttoSetupResult|undefined;
@@ -137,7 +140,7 @@ export async function runGuidedSetup(argv:string[],env:NodeJS.ProcessEnv,prompt:
   await connectWithTerminalApproval(['--profile',profile,'--home',home,'--origin',origin,'--audience',audience,'--controller-network',network,
     '--controller-address',address,'--controller-index',String(index),'--mode','controller-session'],effectiveEnv,home,profile,prompt,selected.json,continueCommand);
   const ready=await MarketplaceProfileStore.open(home);
-  try{if(ready.listProfileIds().includes(profile))await reportReady(home,profile,selected.json);}finally{ready.close();}
+  try{if(ready.listProfileIds().includes(profile))await reportReady(home,profile,selected.json,env);}finally{ready.close();}
 }
 
 interface SingleApprovalOptions {home:string;profile:string;env:NodeJS.ProcessEnv;prompt:Prompt;json:boolean;origin?:string;audience?:string;pending?:{state:string;privatePayload:string}}
@@ -313,7 +316,7 @@ export async function runWalletWizard(argv:string[],env:NodeJS.ProcessEnv,prompt
   }else throw new ProfileError('SETUP_USAGE','Choose ATTO or XNO.');
 }
 
-async function reportReady(home:string,profile:string,json:boolean):Promise<void> {
+async function reportReady(home:string,profile:string,json:boolean,env:NodeJS.ProcessEnv):Promise<void> {
   const store=await MarketplaceProfileStore.open(home);
   try {
     const saved=store.getProfile(profile);
@@ -321,20 +324,25 @@ async function reportReady(home:string,profile:string,json:boolean):Promise<void
     const access:Record<string,string>={};
     if(selection?.attoDirectory&&selection.attoAccess){
       const native=await inspectMarketplaceWalletSetup({directory:selection.attoDirectory,index:selection.attoAccess.index});
-      const grant=selection.attoAccess;
-      const payments=grant.externalTransfers&&marketplacePaymentsUsable(native)&&native.fingerprint===grant.fingerprint
-        &&native.address===grant.address&&native.network===grant.network;
-      const zero=native.policy.perRequest&&Number(native.policy.perRequest.amount)===0||native.policy.rolling.some(rule=>Number(rule.amount)===0);
-      access.ATTO=!payments?'Login only':zero?'Receiving allowed; sending blocked by saved zero limits'
+      const permissions=reviewedAttoPermissions(selection,native);
+      access.ATTO=!permissions.externalTransfers ? (permissions.receive?'Receiving allowed. No payment access':'Login only')
+        :!attoCanSpend(native.policy,true)?'Receiving allowed; sending blocked by saved zero limits'
         :native.policy.perRequest===null&&native.policy.rolling.length===0?'Unlimited spending (available balance and future deposits)':'Limited spending within saved limits';
     }
     if(selection?.nanoDirectory){
       const wallet=loadConfiguration(selection.nanoDirectory);
-      access.XNO=!wallet.grants.externalTransfers?'Login only'
-        :wallet.limits.maxPaymentAtomic===null&&wallet.limits.rolling24hAtomic===null?'Unlimited spending (available balance and future deposits)'
-        :wallet.limits.maxPaymentAtomic!==null&&wallet.limits.rolling24hAtomic!==null&&BigInt(wallet.limits.maxPaymentAtomic)>0n&&BigInt(wallet.limits.rolling24hAtomic)>0n?'Limited spending within saved limits'
-          :'Receiving allowed; sending blocked by saved zero limits';
+      access.XNO=!wallet.grants.externalTransfers ? (nanoReceiveAllowed(selection.nanoDirectory,wallet)?'Receiving allowed. No payment access':'Login only')
+        :!nanoCanSpend(wallet)?'Receiving allowed; sending blocked by saved zero limits'
+        :wallet.limits.maxPaymentAtomic===null&&wallet.limits.rolling24hAtomic===null?'Unlimited spending (available balance and future deposits)':'Limited spending within saved limits';
     }
-    writeTerminalResult({status:'ready',home,profileId:profile,...(!json?{origin:saved.origin,audience:saved.audience}:{}),access,...publicHostConfiguration(home,profile)},json);
+    const localRecipients:Record<string,unknown>={};
+    const context={profile:saved,walletEnv:walletEnvironmentFrom(home,env,selection)};
+    for(const asset of ['ATTO','XNO'] as const){
+      const recipient=readEarningWallet(home,saved,asset);
+      if(!recipient)continue;
+      const local=localWallet(context,asset,recipient.address);
+      localRecipients[asset]={address:recipient.address,network:recipient.network,receiving:readiness(local,recipient.address,recipient.network)};
+    }
+    writeTerminalResult({status:'ready',home,profileId:profile,...(Object.keys(localRecipients).length?{localRecipients}:{}),...(!json?{origin:saved.origin,audience:saved.audience}:{}),access,...publicHostConfiguration(home,profile)},json);
   }finally{store.close();}
 }

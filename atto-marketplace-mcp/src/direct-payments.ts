@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { parseRelayOffer, decodePaymentHeader, validateRetainedRelayPayload, type DurableRelayRequest, type RelayTerms } from '@attocash/cli/internal-marketplace';
 import { z } from 'zod';
 import { MarketplaceApiClient, MarketplaceApiError, type ApiResponse } from './marketplace-api.js';
+import { isControllerAddress } from './marketplace-validation.js';
 import type { MarketplaceProfile } from './profile-store.js';
 import type { NanoWorkProvider } from '@attocash/atto-marketplace-nano-adapter';
 import { callWallet } from './wallet-process.js';
@@ -106,8 +107,18 @@ export async function payRequirement(input:PayInput,native={callWallet}) {
     return originalRelay ? {requirement:p,originalRelay} : p;
   }
   if(p.status==='VERIFIED' && p.relay?.mode!=='DURABLE_NATIVE') return p;
-  const identity=await native.callWallet(env,{asset:p.asset,operation:'identity.list',input:{}});
-  if(identity.address!==p.senderAddress || identity.network!==p.network || !Number.isSafeInteger(identity.index)) invalid('The selected local wallet differs from the frozen sender or network.');
+  const identity=await native.callWallet(env,{asset:p.asset,operation:'identity.list',input:{}}).catch((error:unknown) => {
+    if (p.purpose === 'BUYER_REFUND' && (error as {code?:unknown})?.code === 'WALLET_SETUP_REQUIRED') return undefined;
+    throw error;
+  });
+  if(!identity || identity.address!==p.senderAddress || identity.network!==p.network || !Number.isSafeInteger(identity.index)) {
+    if (p.purpose === 'BUYER_REFUND') {
+      if (!isControllerAddress(p.asset === 'ATTO' ? 'ATTO' : 'NANO', p.senderAddress)) invalid();
+      invalid(`This refund requires the original recipient ${p.senderAddress} as sender on ${p.network}. `
+        + 'Select that wallet with separate spending approval. If already paid externally, report the SEND hash with marketplace_payment_evidence.');
+    }
+    invalid('The selected local wallet differs from the frozen sender or network.');
+  }
   let saved=await native.callWallet(env,{asset:p.asset,operation:'payment.status',input:{requestId:p.id}});
   const binding = { requestId: p.id, origin: profile.origin, audience: profile.audience, terms: relayTerms(p) };
   const hasRecord = saved.state !== 'NOT_FOUND';

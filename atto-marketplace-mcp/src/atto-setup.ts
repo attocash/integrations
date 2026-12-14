@@ -4,7 +4,7 @@ import {createApplication} from '@attocash/cli/core';
 import {defaultCliDirectory} from '@attocash/cli/profiles';
 import {defaultLiveEndpoints,setupMarketplaceWallet} from '@attocash/cli/terminal';
 import {managedWalletEnvironment} from './wallet-home.js';
-import {readWalletSelection,saveWalletSelection,type WalletSelection} from './wallet-preferences.js';
+import {readWalletMetadata,readWalletSelection,saveWalletSelection,type WalletSelection} from './wallet-preferences.js';
 import {isDeepStrictEqual} from 'node:util';
 import type {DeferredWalletPlan,WalletAccessMode} from './wallet-plan.js';
 import {ProfileError} from './profile-store.js';
@@ -33,26 +33,27 @@ export async function setupAttoWalletInteractive(options:AttoSetupOptions):Promi
 }
 
 /** Earnings shares recovery and existing-wallet selection, never the payment configuration step. */
-export async function prepareAttoWalletSource(options:AttoSetupOptions) {
+export async function prepareAttoWalletSource(options:AttoSetupOptions & {earnings?:boolean}) {
   requireSetupTerminal();
-  const {home,env,prompt}=options,previous=readWalletSelection(home),resume=options.resumeIntent;
+  const {home,env,prompt}=options,previous=options.earnings?readWalletMetadata(home):readWalletSelection(home),resume=options.resumeIntent;
   let directory=resume?String(resume.directory):options.directory??env.MARKETPLACE_MCP_ATTO_WALLET_DATA_DIR??previous?.attoDirectory;
   let index=resume?Number(resume.index):options.controllerIndex??0;
   if(!resume&&!options.directory){
-    const dedicated=join(home,'wallets','atto'),cli=defaultCliDirectory();
+    const dedicated=join(home,'wallets',options.earnings?'atto-earnings':'atto'),cli=defaultCliDirectory();
+    if(options.earnings && directory && !existsSync(join(directory,'state.sqlite')))directory=undefined;
     if(directory&&!existsSync(join(directory,'state.sqlite')))throw new ProfileError('WALLET_SETUP_REQUIRED','The selected Atto wallet is unavailable. Restore its original directory before setup.');
     const choices:{label:string;directory:string;method?:'create'|'import'}[]=[];
     const detected=directory??(existsSync(join(dedicated,'state.sqlite'))?dedicated:existsSync(join(cli,'state.sqlite'))?cli:undefined);
     if(detected)choices.push({label:'Continue selected wallet',directory:detected});
     if(cli!==detected&&existsSync(join(cli,'state.sqlite')))choices.push({label:'Continue CLI wallet',directory:cli});
     const managed=join(home,'wallets');
-    if(existsSync(managed))for(const name of readdirSync(managed).filter(name=>/^atto(?:-(?:new|import)(?:-[1-9][0-9]*)?)?$/.test(name)).sort()){
+    if(existsSync(managed))for(const name of readdirSync(managed).filter(name=>/^atto(?:-(?:new|import|earnings)(?:-[1-9][0-9]*)?)?$/.test(name)).sort()){
       const prepared=join(managed,name);
       if(!choices.some(choice=>choice.directory===prepared)&&existsSync(join(prepared,'state.sqlite')))choices.push({label:`Continue prepared Atto wallet (${name})`,directory:prepared});
     }
     if (!options.network || options.network === 'atto:live') {
-      choices.push({label:'Create recovery phrase',directory:unusedRecoveryDirectory(existsSync(dedicated)?join(home,'wallets','atto-new'):dedicated),method:'create'});
-      choices.push({label:'Import recovery phrase',directory:unusedRecoveryDirectory(existsSync(dedicated)?join(home,'wallets','atto-import'):dedicated),method:'import'});
+      choices.push({label:'Create recovery phrase',directory:unusedRecoveryDirectory(!options.earnings&&existsSync(dedicated)?join(home,'wallets','atto-new'):dedicated),method:'create'});
+      choices.push({label:'Import recovery phrase',directory:unusedRecoveryDirectory(!options.earnings&&existsSync(dedicated)?join(home,'wallets','atto-import'):dedicated),method:'import'});
     } else if (!choices.length) {
       throw new ProfileError('WALLET_SETUP_REQUIRED',`Configure an existing ATTO wallet for ${options.network} and supply it with --wallet-dir. New recovery wallets start on atto:live.`);
     }

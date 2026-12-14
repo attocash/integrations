@@ -36,11 +36,11 @@ export interface MarketplaceWalletSetupSnapshot {
 }
 
 function snapshot(store: StateStore, index: number): MarketplaceWalletSetupSnapshot {
-  if (store.get('wallet.reset')) throw new AttoError('WALLET_RESET_REQUIRED', 'Finish wallet reset before configuring Marketplace.');
+  if (store.get('wallet.reset')) throw new AttoError('WALLET_RESET_REQUIRED', 'Finish the interrupted wallet reset before changing access.');
   const identity = store.get<WalletIdentity>('identity');
   const settings = store.get<WalletSettings>('settings');
   if (!identity || typeof identity.address !== 'string' || typeof identity.fingerprint !== 'string' || !settings) {
-    throw new AttoError('WALLET_NOT_INITIALIZED', 'Choose an initialized existing CLI wallet or use advanced wallet setup.');
+    throw new AttoError('WALLET_NOT_INITIALIZED', 'Select an initialized wallet. Check the profile with atto wallet status and verify --data-dir.');
   }
   if (!['LIVE', 'BETA', 'DEV', 'LOCAL'].includes(settings.network)) {
     throw new AttoError('INVALID_STATE', 'The selected wallet network is invalid. Review it in the Atto CLI before setup.');
@@ -76,11 +76,11 @@ async function withExistingWallet<T>(options: { directory: string; index: number
     throw new AttoError('INVALID_INPUT', 'Marketplace setup requires an explicit absolute existing wallet directory.');
   }
   if (!Number.isSafeInteger(options.index) || options.index < 0 || options.index > 0x7fff_ffff) {
-    throw new AttoError('INVALID_INPUT', 'The Marketplace account index must be a nonnegative integer.');
+    throw new AttoError('INVALID_INPUT', 'The wallet account index must be an integer between 0 and 2147483647.');
   }
   const profile = inspectWalletProfile(options.directory);
   if (!existsSync(join(profile.directory, 'state.sqlite'))) {
-    throw new AttoError('WALLET_NOT_INITIALIZED', 'Choose an initialized existing CLI wallet or use advanced wallet setup.');
+    throw new AttoError('WALLET_NOT_INITIALIZED', 'Select an initialized wallet. Check the profile with atto wallet status and verify --data-dir.');
   }
   // Check the existing Windows database before even read-only schema inspection.
   // New wallet state is still opened only after the normal lifecycle lease.
@@ -94,7 +94,7 @@ async function withExistingWallet<T>(options: { directory: string; index: number
   const inspection = openReadOnlyState(profile.directory);
   try {
     if (inspection.userVersion !== STATE_SCHEMA_VERSION || !inspection.hasSettingsTable()) {
-      throw new AttoError('STATE_VERSION', 'Open and review this wallet in the current Atto CLI before using compact Marketplace setup.');
+      throw new AttoError('STATE_VERSION', 'Open and review this wallet in the current Atto CLI before changing access.');
     }
   } finally { inspection.close(); }
   // Reuse the normal wallet lifecycle lease and mutation lock. Unlike opening

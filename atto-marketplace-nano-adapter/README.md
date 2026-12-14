@@ -9,6 +9,13 @@ when backing up the wallet directory. Existing transfer grants continue to
 permit receiving, including when both payment caps are zero. Version 1.5.0
 ignores the separate grant and keeps its original `wallet.json` format.
 
+After an interrupted grant update, run `atto-marketplace-mcp earnings setup --asset XNO`
+or `atto-marketplace-mcp earnings revoke --asset XNO` for the affected wallet.
+Terminal review lets SQLite recover the last committed grant. Read-only inspection
+leaves the rollback journal in place and treats an unreadable grant as unavailable.
+After revocation, retrying the same incoming SEND hash can still confirm a signed
+OPEN or RECEIVE. Signing or rebroadcasting requires current receive permission.
+
 Spending caps are either finite raw strings or explicitly paired nulls: `{maxPaymentAtomic:null,rolling24hAtomic:null}` means Unlimited spending. Unlimited can spend the available balance, including future deposits. Zero still blocks payments, and missing, malformed or mixed-null caps are rejected. Unlimited skips only ceiling comparisons: it retains the external-transfer grant, balance checks, durable spend history, reservations, source-account lane, exact-request replay checks and policy revalidation before signing. Tightening a later policy counts transfers recorded while Unlimited was approved.
 
 Marketplace payments use the existing `externalTransfers` grant. A separately configured controller directory can authorize identity operations using NOMS.

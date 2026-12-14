@@ -17,7 +17,8 @@ import { registerPublicAndWalletTools } from './tools/public-and-wallet.js';
 import { registerReviewTools } from './tools/reviews.js';
 import { registerShopTools } from './tools/shop.js';
 import { registerWorkTools } from './tools/work.js';
-import { managedWalletEnvironment } from './wallet-home.js';
+import { readWalletMetadata } from './wallet-preferences.js';
+import { walletEnvironmentFrom } from './wallet-home.js';
 
 const jsonOutput = (value: unknown, preserveCredentialId = false) => JSON.stringify(redact(value, preserveCredentialId));
 
@@ -27,7 +28,7 @@ export function createMarketplaceMcpServer(input: {
   filesDirectory?: string;
   env?: NodeJS.ProcessEnv;
 }): McpServer {
-  const walletEnv = managedWalletEnvironment(input.profiles.home, input.env ?? process.env);
+  const walletEnv = walletEnvironmentFrom(input.profiles.home, input.env ?? process.env, readWalletMetadata(input.profiles.home));
   const profile = input.profiles.getProfile(input.profileId);
   const api = new MarketplaceApiClient(input.profiles, input.profileId);
   const nanoWork = isProductionMarketplace(profile) ? api.generateNanoWork.bind(api) : undefined;

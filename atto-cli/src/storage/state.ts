@@ -1,10 +1,11 @@
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
+import { chmodSync, closeSync, mkdirSync, openSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { AttoError } from '../domain/errors.js';
 import { createHash } from 'node:crypto';
+import { assertPrivateDatabases } from './private-permissions.js';
 
 function ensureDatabaseFile(path: string): void {
   // Closing any raw descriptor for an existing SQLite file drops this process's
@@ -327,9 +328,9 @@ export class StateStore {
 
   /** A process lifetime lock.  Unlike the wallet mutation lock this has no
    * bearing on ordinary commands, and SQLite releases it if the owner dies. */
-  tryProcessLock(name: string): (() => void) | undefined {
+  tryProcessLock(name: string, mode: 'immediate' | 'exclusive' = 'immediate'): (() => void) | undefined {
     if (!/^[a-z0-9-]{1,64}$/i.test(name)) throw new AttoError('INVALID_LOCK', 'Invalid process lock name.');
-    return this.tryAuxiliaryLock('process-locks', name);
+    return this.tryAuxiliaryLock('process-locks', name, mode);
   }
 
   /** Computation locks never share the wallet/account mutation databases. */
@@ -337,13 +338,13 @@ export class StateStore {
     return this.tryAuxiliaryLock('work-locks', createHash('sha256').update(target).digest('hex'));
   }
 
-  private tryAuxiliaryLock(folder: string, name: string): (() => void) | undefined {
+  private tryAuxiliaryLock(folder: string, name: string, mode: 'immediate' | 'exclusive' = 'immediate'): (() => void) | undefined {
     this.requireOpen();
     const directory = join(this.directory, folder);
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     const file = join(directory, `${name}.sqlite`);
     ensureDatabaseFile(file);
-    const connection = tryLockFile(file);
+    const connection = tryLockFile(file, mode);
     if (!connection) return undefined;
     this.auxiliaryLocks++;
     let held = true;
@@ -364,9 +365,12 @@ export class StateStore {
   }
 }
 
-function tryLockFile(file: string): DatabaseSync | undefined {
+function tryLockFile(file: string, mode: 'immediate' | 'exclusive'): DatabaseSync | undefined {
   const connection = new DatabaseSync(file);
-  try { connection.exec('PRAGMA busy_timeout = 0; BEGIN IMMEDIATE;'); }
+  // A new receiver may briefly overlap a read-only status query during startup.
+  try { connection.exec(mode === 'exclusive'
+    ? 'PRAGMA busy_timeout = 1000; BEGIN EXCLUSIVE;'
+    : 'PRAGMA busy_timeout = 0; BEGIN IMMEDIATE;'); }
   catch (error) {
     connection.close();
     const code = (error as { errcode?: number }).errcode;
@@ -376,11 +380,16 @@ function tryLockFile(file: string): DatabaseSync | undefined {
   return connection;
 }
 
-/** Probe an existing process lease without initializing a wallet or acquiring any signing authority. */
-export function hasProcessLease(directory: string, name: string): boolean {
-  const file = join(directory, 'process-locks', name + '.sqlite');
-  if (!existsSync(file)) return false;
-  const connection = tryLockFile(file);
-  connection?.close();
-  return !connection;
+/** A reserved lock held by an older receiver is indistinguishable from an idle file to readers. */
+export function inspectReceiverLease(directory: string): true | undefined {
+  const locks = join(directory, 'process-locks');
+  const name = 'receive-daemon.sqlite';
+  try {
+    assertPrivateDatabases(locks, name);
+    const connection = new DatabaseSync(join(locks, name), { readOnly: true });
+    try { connection.prepare('SELECT count(*) FROM sqlite_schema').get(); }
+    catch (error) {
+      if ((error as { errcode?: number }).errcode === 5) return true;
+    } finally { connection.close(); }
+  } catch { /* Missing, unsafe or unreadable lease files cannot establish liveness. */ }
 }

@@ -25,6 +25,11 @@ const endpoint = z.url().max(2048).refine(value => {
   const url = new URL(value);
   return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash;
 }, 'Use an HTTP(S) endpoint without credentials, query parameters, or fragments.');
+export const walletSettingsSchema = z.object({
+  network: z.enum(['LIVE', 'BETA', 'DEV', 'LOCAL']), nodeUrl: endpoint,
+  nodeBatchSize: z.number().int().min(1).max(1000).nullable().optional(),
+  workerUrl: endpoint, representative: address, autoReceive: z.boolean(), minReceiveRaw: integer,
+});
 const amount = z.strictObject({ amount: decimal, unit });
 const signedMessageInput = z.object({
   message: z.string().refine(value => Buffer.byteLength(value, 'utf8') <= 65_536, 'Message UTF-8 bytes must not exceed 65536.').optional(),
@@ -91,7 +96,7 @@ export const operations: readonly RegisteredOperation[] = [
   { name: 'message_verify', ...read, skipLabelDecoration: true,
     description: 'Verify an ATTO Signed Message v1 signature over exact UTF-8 text or hex bytes using an Atto address or public key. Public data only; never reads wallet credentials. Input is capped at 64 KiB.', schema: verificationMessage },
   { name: 'wallet_configure', ...approvedWrite, localOnly: true, destructive: true, idempotent: true,
-    description: 'Update the supplied wallet settings, preserving omitted settings. nodeBatchSize overrides the accounts/ranges per node request (1-1000); null selects automatic defaults: 5 for official Atto gatekeeper URLs, 1000 for custom nodes. Custom gateways can explicitly select 5. Representative is the default for opening accounts; use representative_change for an existing account. Changes apply to this shared wallet.', schema: z.strictObject({ network: z.enum(['LIVE', 'BETA', 'DEV', 'LOCAL']).optional(), nodeUrl: endpoint.optional(), nodeBatchSize: z.number().int().min(1).max(1000).nullable().optional(), workerUrl: endpoint.optional(), representative: address.optional(), autoReceive: z.boolean().optional(), minReceiveRaw: integer.optional() }).refine(value => Object.values(value).some(value => value !== undefined), 'Supply at least one setting.') },
+    description: 'Update the supplied wallet settings, preserving omitted settings. nodeBatchSize overrides the accounts/ranges per node request (1-1000); null selects automatic defaults: 5 for official Atto gatekeeper URLs, 1000 for custom nodes. Custom gateways can explicitly select 5. Representative is the default for opening accounts; use representative_change for an existing account. Changes apply to this shared wallet.', schema: walletSettingsSchema.strict().partial().refine(value => Object.values(value).some(value => value !== undefined), 'Supply at least one setting.') },
   { name: 'address_add', ...approvedWrite, localOnly: true,
     description: 'Add and activate the next wallet address after the highest saved index. Includes it in default balances and automatic receiving. Does not open an account on the network. Each call adds a different address.', schema: z.strictObject({}) },
   { name: 'address_derive', ...approvedWrite, localOnly: true, idempotent: true,

@@ -31,6 +31,7 @@ const pending = z.strictObject({
   requestId: uuid, before: payout,
   wallet: z.strictObject({asset, directory: z.string(), index: z.number().int().nonnegative(), address: z.string(), network: z.string()}).nullable(),
   authorizingNetwork: z.string(), proofs: issued.optional(),
+  nanoIntent: z.record(z.string(),z.unknown()).optional(),
   signed: z.strictObject({ authorizing: signature, destination: signature.optional(), reviewDigest: z.string() }).optional(),
 });
 export type Payout = z.infer<typeof payout>;
@@ -134,8 +135,8 @@ export function proofNetwork(wallet: EarningWallet) {
   return wallet.asset === 'ATTO' ? 'live' : wallet.network;
 }
 
-export async function signChange(profile: MarketplaceProfile, change: Change, controller: EarningWallet, check: () => Promise<void>) {
-  const {authorizer, destination} = payoutApprovals(profile, change);
+export async function signChange(pair: ReturnType<typeof payoutApprovals>, change: Change, controller: EarningWallet, check: () => Promise<void>) {
+  const {authorizer, destination} = pair;
   const authorizing = await signApprovedRequest(authorizer, {directory:controller.directory, network:proofNetwork(controller)});
   await check();
   if (!destination || !change.wallet) return {authorizing};
@@ -144,8 +145,8 @@ export async function signChange(profile: MarketplaceProfile, change: Change, co
   return {authorizing, destination:signature};
 }
 
-export async function completeChange(api: MarketplaceApiClient, profile: MarketplaceProfile, change: Change, check: () => void | Promise<void>) {
-  const {authorizer, destination} = payoutApprovals(profile, change, true);
+export async function completeChange(api: MarketplaceApiClient, pair: ReturnType<typeof payoutApprovals>, change: Change, check: () => void | Promise<void>) {
+  const {authorizer, destination} = pair;
   const {signed, before, wallet} = change;
   if (!signed || Boolean(signed.destination) !== Boolean(destination)) throw invalid();
   await verifyTypedSignature(authorizer, signed.authorizing);

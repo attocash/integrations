@@ -9,6 +9,36 @@ const {parseRelayOffer,relayPaymentPayload,decodePaymentHeader}=await import('@a
 const id='11111111-1111-4111-8111-111111111111',account='22222222-2222-4222-8222-222222222222';
 const profile={accountId:account,audience:'audience',origin:'https://marketplace.example'};
 function fixture(asset){return {id,purpose:'SHOP_ORDER',sourceReference:'order',ownerAccountId:account,asset,network:asset==='ATTO'?'atto:local':'nano:dev',senderAddress:'sender',recipientAddress:'seller',amountAtomic:'100000000000000000000000000001',termsHash:'a'.repeat(64),versionHash:'b'.repeat(64),baselineHeight:7,baselineFrontier:'c'.repeat(64),status:'PENDING',verifiedPayment:null,submissions:[],relay:null};}
+
+for (const [asset, senderAddress] of [
+  ['ATTO', 'atto://adxseu7ne6h3h5avlrmapalc6qw2dsygbungfscakf6re44prhufjy7syamqo'],
+  ['XNO', 'nano_3e3j5tkog48pnny9dmfzj1r16pg8t1e76dz5tmac6iq689wyjfpiij4txtdo'],
+]) for (const missing of [false,true]) test(`${asset} refund ${missing?'without a payer':'mismatch'} identifies the required wallet without changing or authorizing it`, async () => {
+  const p = {...fixture(asset), purpose:'BUYER_REFUND', senderAddress};
+  const api = {async request(path, options) {
+    assert.equal(path, `/v1/agent/payments/${id}`);
+    assert.equal(options, undefined);
+    return {json:p};
+  }};
+  const operations = [];
+  const native = {async callWallet(_env, request) {
+    operations.push(request.operation);
+    if (missing) throw Object.assign(new Error(),{code:'WALLET_SETUP_REQUIRED'});
+    return {address:'fee-payer', network:p.network, index:0};
+  }};
+  const pay = () => payRequirement({api,profile,env:{},paymentId:id},native);
+  await assert.rejects(pay, error => {
+    assert.equal(error.code, 'PAYMENT_PROTOCOL');
+    assert.ok(error.message.includes(senderAddress));
+    assert.ok(error.message.includes(p.network));
+    assert.match(error.message, /separate spending approval.*marketplace_payment_evidence/);
+    return true;
+  });
+  p.senderAddress = 'untrusted sender text';
+  await assert.rejects(pay, error => error.code === 'PAYMENT_PROTOCOL' && !error.message.includes(p.senderAddress));
+  assert.deepEqual(operations, ['identity.list', 'identity.list']);
+});
+
 for(const purpose of ['SHOP_ORDER','SERVICE_MILESTONE'])for(const asset of ['ATTO','XNO'])for(const outcome of ['pending','confirmed'])test(`${asset} ${purpose} lost relay responses replay the same durable native payload through ${outcome} without client publication`,async t=>{
   // Given immutable instructions and one wallet-owned candidate/header journal.
   const p={...fixture(asset),purpose};p.amountAtomic=asset==='ATTO'?'9007199254740993':'100000000000000000000000000001';

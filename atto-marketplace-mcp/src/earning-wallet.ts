@@ -1,13 +1,14 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { DatabaseSync } from 'node:sqlite';
 import { setMarketplaceReceiveGrant, withUnchangedMarketplaceWalletSetup } from '@attocash/cli/internal-marketplace';
-import { loadConfiguration, nanoReceiveAllowed, setNanoReceiveGrant } from '@attocash/atto-marketplace-nano-adapter';
+import { loadConfiguration, withNanoReceivePermission, setNanoReceiveGrant } from '@attocash/atto-marketplace-nano-adapter';
 import { z } from 'zod';
 import { attoNetworks, xnoFundingNetworks } from './asset-network.js';
 import { isControllerAddress } from './marketplace-validation.js';
 import { assertWalletDirectory, MarketplaceProfileStore, ProfileError, type MarketplaceProfile } from './profile-store.js';
+import { validateWalletPath } from './private-directory.js';
 import type { inspectWallet } from './earnings-review.js';
-import { readWalletSelection, type WalletSelection } from './wallet-preferences.js';
+import { restrictPreferencesAccess, walletMetadataFrom, type WalletSelection } from './wallet-preferences.js';
 import { requireSetupTerminal } from './terminal-input.js';
 import type { WalletAsset, WalletRequest } from './wallet-host.js';
 
@@ -27,38 +28,43 @@ function unavailable(): ProfileError {
 }
 
 function hasTable(db: DatabaseSync): boolean {
-  const objects = db.prepare("SELECT sql FROM sqlite_master WHERE name='earning_wallets' OR tbl_name='earning_wallets'").all();
+  const objects = db.prepare("SELECT type,sql FROM sqlite_master WHERE name='earning_wallets' OR tbl_name='earning_wallets'").all();
   if (!objects.length) return false;
-  if (objects.length !== 1 || objects[0]!.sql !== schema) throw unavailable();
+  if (objects.length !== 1 || objects[0]!.type !== 'table' || objects[0]!.sql !== schema) throw unavailable();
   return true;
 }
 
-function checkWallet(wallet: EarningWallet, allowMissing = false): void {
+function checkWallet(wallet: EarningWallet): void {
   const atto = wallet.asset === 'ATTO';
   if (typeof wallet.directory !== 'string' || !Number.isInteger(wallet.index) || wallet.index < 0
     || wallet.index > (atto ? 0x7fff_ffff : 0xffff_ffff)
     || !(atto ? attoNetworks : xnoFundingNetworks).some(network => network === wallet.network)
     || !isControllerAddress(atto ? 'ATTO' : 'NANO', wallet.address)) throw unavailable();
-  assertWalletDirectory(wallet.directory, allowMissing);
+  validateWalletPath(wallet.directory);
 }
 
 export function readEarningWallet(home: string, profile: MarketplaceProfile, asset: WalletAsset, address?: string): EarningWallet | undefined {
   const db = MarketplaceProfileStore.openWalletPreferences(home, true);
   if (!db) return undefined;
   try {
-    if (!hasTable(db)) return undefined;
-    const rows = db.prepare(`SELECT address, directory, wallet_index, network FROM earning_wallets
-      WHERE ${scope} AND ${address === undefined ? 'selected=1' : 'address=?'} LIMIT 2`)
-      .all(profile.origin, profile.accountId, profile.id, asset, ...(address === undefined ? [] : [address]));
-    if (rows.length === 0) return undefined;
-    if (rows.length !== 1) throw unavailable();
-    const row = rows[0]!;
-    const wallet = { asset, address: row.address, directory: row.directory, index: row.wallet_index, network: row.network } as EarningWallet;
-    // Keep an unavailable wallet identifiable so the operator can replace it.
-    checkWallet(wallet, true);
-    return wallet;
+    restrictPreferencesAccess(db, 'earning_wallets');
+    return earningFrom(db, profile, asset, address);
   } catch { throw unavailable(); }
   finally { db.close(); }
+}
+
+function earningFrom(db: DatabaseSync, profile: MarketplaceProfile, asset: WalletAsset, address?: string) {
+  if (!hasTable(db)) return undefined;
+  const rows = db.prepare(`SELECT address, directory, wallet_index, network FROM earning_wallets
+    WHERE ${scope} AND ${address === undefined ? 'selected=1' : 'address=?'} LIMIT 2`)
+    .all(profile.origin, profile.accountId, profile.id, asset, ...(address === undefined ? [] : [address]));
+  if (rows.length === 0) return undefined;
+  if (rows.length !== 1) throw unavailable();
+  const row = rows[0]!;
+  const wallet = { asset, address: row.address, directory: row.directory, index: row.wallet_index, network: row.network } as EarningWallet;
+  // Keep an unavailable wallet identifiable so the operator can replace it.
+  checkWallet(wallet);
+  return wallet;
 }
 
 export async function saveEarningWallet(home: string, profile: MarketplaceProfile, wallet: EarningWallet,
@@ -69,6 +75,7 @@ export async function saveEarningWallet(home: string, profile: MarketplaceProfil
   requireSetupTerminal();
   if (terminalConfirmed !== true || typeof enabled !== 'boolean') throw new ProfileError('TERMINAL_REQUIRED', 'Confirm receive access in the local terminal.');
   checkWallet(wallet);
+  assertWalletDirectory(wallet.directory);
   const { asset, directory, index, address, network } = wallet;
   const grant = { directory, index, address, network, enabled, terminalConfirmed };
   const key = [profile.origin, profile.accountId, profile.id, asset];
@@ -77,12 +84,13 @@ export async function saveEarningWallet(home: string, profile: MarketplaceProfil
   function saveSelection() {
     const db = MarketplaceProfileStore.openWalletPreferences(home, false)!;
     try {
+      restrictPreferencesAccess(db, 'earning_wallets');
       db.exec('BEGIN IMMEDIATE');
       // BEGIN IMMEDIATE excludes another terminal changing either selection until commit.
-      if (!isDeepStrictEqual(review.selected, readEarningWallet(home,profile,asset))
-        || !isDeepStrictEqual(review.payer, readWalletSelection(home))
+      if (!isDeepStrictEqual(review.selected, earningFrom(db,profile,asset))
+        || !isDeepStrictEqual(review.payer, walletMetadataFrom(db))
         || !isDeepStrictEqual(review.destination.wallet, wallet)
-        || (!enabled && !isDeepStrictEqual(wallet, readEarningWallet(home,profile,asset,address)))) {
+        || (!enabled && !isDeepStrictEqual(wallet, earningFrom(db,profile,asset,address)))) {
         throw new ProfileError('WALLET_CONFIGURATION_CHANGED', 'The wallet selection changed during approval. Review it again.');
       }
       if (!hasTable(db)) db.exec(schema);
@@ -95,6 +103,9 @@ export async function saveEarningWallet(home: string, profile: MarketplaceProfil
           VALUES(?,?,?,?,?,?,?,?,1)`).run(...key, address, directory, index, network);
       }
       db.exec('COMMIT');
+    } catch (error) {
+      if (db.isTransaction) db.exec('ROLLBACK');
+      throw error;
     } finally { db.close(); }
   }
 
@@ -107,10 +118,13 @@ export async function saveEarningWallet(home: string, profile: MarketplaceProfil
   } else if (asset === 'XNO' && native.nano) {
     if (selectionOnly) {
       const current = loadConfiguration(directory);
-      if (!isDeepStrictEqual(current,native.nano) || !nanoReceiveAllowed(directory,current)) throw unavailable();
-      saveSelection();
+      if (!isDeepStrictEqual(current,native.nano)) throw unavailable();
+      withNanoReceivePermission(directory,current,allowed => {
+        if (!allowed) throw unavailable();
+        saveSelection();
+      });
     } else {
-      setNanoReceiveGrant({...grant,expected:{config:native.nano,receive:review.destination.receive}}, saveSelection);
+      setNanoReceiveGrant({...grant,expected:{config:native.nano,receive:review.destination.receive,explicit:review.destination.access.explicitReceiveGrant}}, saveSelection);
     }
   } else throw unavailable();
 }
@@ -149,8 +163,14 @@ export function earningTarget(env: NodeJS.ProcessEnv, asset: WalletAsset): z.inf
   } catch { throw unavailable(); }
 }
 
+export function requireBundledHost(env: NodeJS.ProcessEnv) {
+  if (env.MARKETPLACE_MCP_WALLET_HOST_COMMAND) throw new ProfileError('WALLET_SETUP_REQUIRED',
+    'Earnings require the bundled wallet host to verify the selected recipient. Use a separate local session without MARKETPLACE_MCP_WALLET_HOST_COMMAND.');
+}
+
 export function checkEarningOperation(env: NodeJS.ProcessEnv, request: WalletRequest) {
   const target = earningTarget(env, request.asset);
+  if (target) requireBundledHost(env);
   if (target && !['identity.list', 'balance.get', 'receivable.list', 'receive'].includes(request.operation)) {
     throw new ProfileError('PERMISSION_DENIED', 'The earnings wallet supports only account reads and receiving.');
   }

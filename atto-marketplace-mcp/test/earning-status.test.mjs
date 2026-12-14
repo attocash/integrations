@@ -97,6 +97,15 @@ test('a replaced payout leaves the original worker wallet available for checking
   assert.deepEqual(unpaid.wallet.permissions, {externalTransfers:false, receive:true});
   assert.equal(unpaid.earning.wallet.address, wallet(1).address);
   assert.equal(unpaid.earning.receipt, null);
+  assert.equal(unpaid.earning.paymentStatus, null);
+  for (const workState of ['LOCKED','CANCELLED']) {
+    earning.workState=workState;
+    const pending=(await read({work})).result.earning;
+    assert.equal(pending.workState,workState);
+    assert.equal(pending.paymentStatus,null);
+  }
+  Object.assign(earning,{workState:'APPROVED',network,paymentStatus:'AWAITING_PAYMENT'});
+  assert.equal((await read({work})).result.earning.paymentStatus,'AWAITING_PAYMENT');
   assert.equal(calls.at(-1)[1], '/v1/agent/earnings/ATTO?' + new URLSearchParams(work));
   Object.assign(earning, {network, paymentStatus:'VERIFIED'});
   assert.equal((await read({work})).error.code, 'MARKETPLACE_PROTOCOL');
@@ -157,4 +166,51 @@ test('legacy unmatched agent route returns 403 but only a missing controller rou
   assert.deepEqual(requests,['/v1/agent/earnings/ATTO','/v1/account/payouts/ATTO']);
   controllerResponse=403;
   await assert.rejects(readEarnings(api,profile,'ATTO'),{code:'AUTHORIZATION_DENIED'});
+});
+
+test('ATTO approval and host use the same receive authority when an override selects another payer',async t=>{
+  const f=await fixture(t,[10,0]);
+  const {home,profile}=await setup(t);
+  for(const stream of [process.stdin,process.stderr]) {
+    const saved=Object.getOwnPropertyDescriptor(stream,'isTTY');
+    Object.defineProperty(stream,'isTTY',{configurable:true,value:true});
+    t.after(()=>saved?Object.defineProperty(stream,'isTTY',saved):delete stream.isTTY);
+  }
+  const {saveWalletSelection}=await import('../dist/wallet-preferences.js');
+  const {executeWalletRequest}=await import('../dist/wallet-host.js');
+  const {earningWalletEnvironment}=await import('../dist/earning-wallet.js');
+  const {managedWalletEnvironment}=await import('../dist/wallet-home.js');
+  const {identity}=await f.app.call('wallet_status');
+  const wallet={asset,network,directory:f.directory,address:f.addresses[0].address,index:0};
+  const access={address:wallet.address,index:0,network,fingerprint:identity.fingerprint,externalTransfers:true};
+  await saveWalletSelection(home,{attoDirectory:f.directory,attoAccess:access});
+  const env={MARKETPLACE_MCP_ATTO_WALLET_DATA_DIR:join(home,'override')};
+  const review=await localReview({home,env,profile,asset},wallet);
+  assert.equal(review.destination.receive,true);
+  assert.equal(review.destination.access.marketplacePayments,false);
+  await saveEarningWallet(home,profile,wallet,true,true,review);
+  const target=earningWalletEnvironment(managedWalletEnvironment(home,env),profile,asset,wallet.address);
+  const read=()=>executeWalletRequest({asset,operation:'identity.list',input:{}},target);
+  assert.equal((await read()).permissions.receive,true);
+  await saveWalletSelection(home,{attoAccess:{...access,externalTransfers:false}});
+  assert.equal((await read()).permissions.receive,false);
+
+  // An explicit directory without --index selects index zero, even when the saved payer uses index one.
+  await saveWalletSelection(home,{attoAccess:{...access,index:1,address:f.addresses[1].address}});
+  const {walletSource}=await import('../dist/earnings-review.js');
+  const chosen=await walletSource({home,env,profile,asset},{network},{directory:f.directory,replace:false},
+    async()=>assert.fail('explicit directory should not prompt'));
+  assert.deepEqual(chosen.wallet,wallet);
+});
+
+test('Marketplace payment access requires both scopes and a selected, spendable wallet',async()=>{
+  const {paymentAccess}=await import('../dist/earning-readiness.js');
+  for(const apiScopes of [[],['payments:read'],['payments:write'],['payments:read','payments:write']]) {
+    const profile={authMode:'scoped-api-key',apiKey:'fixture',apiScopes};
+    assert.deepEqual(paymentAccess(profile,true,true),{nativeSpending:true,marketplacePayments:apiScopes.length===2});
+  }
+  const controller={authMode:'controller-session'};
+  assert.equal(paymentAccess(controller,true,true).marketplacePayments,true);
+  assert.equal(paymentAccess(controller,false,true).marketplacePayments,false);
+  assert.equal(paymentAccess(controller,true,false).marketplacePayments,false);
 });

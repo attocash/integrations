@@ -2,11 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { mutationHash } from './canonical-json.js';
 import { defaultMarketplaceHome, defaultMarketplaceProfile } from './defaults.js';
-import { readEarningWallet, saveEarningWallet, type EarningWallet } from './earning-wallet.js';
+import { readEarningWallet, requireBundledHost, saveEarningWallet, type EarningWallet } from './earning-wallet.js';
 import { readEarnings } from './earnings-api.js';
-import { changed, controllerWallet, inspectWallet, localIdentity, localReview, receiverHint, walletSource, withReceiveGrant,
+import { changed, controllerWallet, inspectWallet, localIdentity, localReview, earningContext, walletSource, withReceiveGrant,
   type Context, type Source } from './earnings-review.js';
-import { readWalletSelection } from './wallet-preferences.js';
+import { readWalletMetadata } from './wallet-preferences.js';
+import { localWallet, readiness, receiverHint } from './earning-readiness.js';
 import { MarketplaceApiClient, MarketplaceApiError } from './marketplace-api.js';
 import { isControllerAddress } from './marketplace-validation.js';
 import { completeChange, currentPayout, issueChange, payoutApprovals, payoutJournal, proofNetwork, signChange,
@@ -64,6 +65,7 @@ export async function runEarnings(argv: string[], env: NodeJS.ProcessEnv, prompt
       writeTerminalResult(await revoke(ctx, prompt, address), json);
       return;
     }
+    if (command === 'setup') requireBundledHost(env);
     const api = new MarketplaceApiClient(store,id);
     if (profile.authMode === 'scoped-api-key' && command !== 'clear') {
       const current = await readEarnings(api,profile,asset);
@@ -90,12 +92,15 @@ function account(profile: MarketplaceProfile) {
 }
 
 async function status(ctx: Context, payout: Payout | Awaited<ReturnType<typeof readEarnings>>) {
-  const matching = payout.address && await localIdentity(ctx,payout.address).catch(() => undefined);
-  const local = matching || await localIdentity(ctx).catch(() => undefined);
+  requireBundledHost(ctx.env);
+  const context = earningContext(ctx);
+  const selected = (payout.address && localWallet(context,ctx.asset,payout.address)) || localWallet(context,ctx.asset);
+  const local = selected && {...selected.wallet,...selected.info};
+  const receiving = readiness(selected,payout.address,payout.network);
   const matches = local !== undefined && local.address === payout.address && local.network === payout.network;
-  return {...account(ctx.profile), payout, local:local ?? 'unavailable', matches,
+  return {...account(ctx.profile), payout, local:local ?? 'unavailable', matches, receiving,
     status:!payout.address ? 'destination-required' : !local ? 'wallet-unavailable' : !matches ? 'wallet-mismatch'
-      : local.permissions.receive ? 'ready' : 'receive-approval-required'};
+      : receiving === 'READY' || receiving === 'BACKGROUND_RUNNING' ? 'ready' : 'receive-approval-required'};
 }
 
 async function approve(prompt: Prompt, review: string) {
@@ -113,13 +118,16 @@ async function revoke(ctx: Context, prompt: Prompt, address?: string) {
     const local = await localIdentity(ctx).catch(() => undefined);
     return {status:'no-separate-earnings-wallet',receive:local?.permissions.receive ?? null};
   }
-  const selected = readEarningWallet(home,profile,asset);
-  const payer = readWalletSelection(home);
-  const reviewed = await inspectWallet(ctx,wallet);
+  const selected = address ? readEarningWallet(home,profile,asset) : wallet;
+  const payer = readWalletMetadata(home);
+  const reviewed = await inspectWallet(ctx,wallet,undefined,{payer});
   await approve(prompt, [
     'Revoke the native receive grant for this wallet and account?',
     terminalFields({...account(profile),wallet,existingAccess:reviewed.access}),
-    'Other profiles sharing this grant also lose it. Existing payment permissions may still allow receiving.',
+    'Other profiles sharing this grant also lose it.',
+    reviewed.access.receiveViaTransfers ? 'Existing payment permissions will still allow Marketplace receiving.'
+      : reviewed.access.nativeReceiveViaTransfers ? 'Native MCP spending access will still allow receiving outside Marketplace.'
+      : 'This account has no transfer permission that permits receiving.',
     'Marketplace payouts, login and payment settings stay unchanged.',
   ].join('\n'));
   if (!isDeepStrictEqual(wallet,readEarningWallet(home,profile,asset,address))
@@ -161,16 +169,24 @@ async function configure(store: MarketplaceProfileStore, api: MarketplaceApiClie
   const journal = payoutJournal(store,profile,asset,clear);
   let saved = journal.change;
   const resume = `${marketplaceCommand} earnings ${clear ? 'clear' : 'setup'} --asset ${asset} --home ${shellQuote(home)} --profile ${shellQuote(profile.id)}`;
+  // SET and CLEAR have distinct legacy journals. An unconfirmed opposite action
+  // must be reconciled before approving another change at the same revision.
+  const checkOpposite = () => {
+    const other = payoutJournal(store,profile,asset,!clear).change;
+    if (other?.signed && other.before.revision === before.revision && !proofsExpired(other)) {
+      throw new ProfileError('PAYOUT_PENDING', `An earlier signed change is unconfirmed. Resume earnings ${clear ? 'setup' : 'clear'} for this profile and asset first.`);
+    }
+  };
+  if (!saved?.signed) checkOpposite();
   const pin = () => {
     journal.check();
+    if (!saved?.signed) checkOpposite();
     const current = store.getProfile(profile.id);
     requireSession(current);
     if (!isDeepStrictEqual(account(current),account(profile))) throw changed();
   };
   if (saved?.signed && before.revision === saved.before.revision) {
-    const expired = [saved.proofs?.authorizingProof,saved.proofs?.destinationProof]
-      .some(proof => proof && Date.parse(proof.expiresAt) <= Date.now());
-    if (expired) {
+    if (proofsExpired(saved)) {
       // The revision has not advanced. No old signatures are needed to select a replacement.
       pin();
       journal.save(null);
@@ -198,10 +214,12 @@ async function configure(store: MarketplaceProfileStore, api: MarketplaceApiClie
   }
 
   if (clear && before.source !== 'EXPLICIT') return {status:'no-override',payout:before};
+  if (clear) requireBundledHost(ctx.env);
   const choose = source.replace || source.directory !== undefined || source.index !== undefined;
   let existing: EarningWallet | undefined;
-  const resumeWallet = saved && isDeepStrictEqual(before,saved.before) ? saved.wallet : undefined;
-  if (!clear && !choose && !resumeWallet && before.address) {
+  const resumeChange = saved && !source.replace && (!source.directory || source.directory === saved.wallet?.directory)
+    && isDeepStrictEqual(before,saved.before) ? saved : undefined;
+  if (!clear && !choose && !resumeChange && before.address) {
     const local = await localIdentity(ctx,before.address).catch(() => undefined);
     if (local?.address === before.address && local.network === before.network) {
       if (local.permissions.receive) return {status:'ready',payout:before,local,optionalReceiver:receiverHint(local)};
@@ -209,30 +227,36 @@ async function configure(store: MarketplaceProfileStore, api: MarketplaceApiClie
       existing = wallet;
     }
   }
-  if (!before.changesEnabled && !existing) throw paused();
+  // During a pause an explicit directory can still select the effective
+  // destination locally. Never enter an interactive creation path here.
+  if (!before.changesEnabled && !existing && (!before.address || !source.directory || source.replace)) throw paused();
   process.stderr.write(terminalFields({...account(profile),currentPayout:before}) + '\n');
-  const candidate = clear ? undefined : existing ? {wallet:existing} : await walletSource(ctx,before,source,prompt,resumeWallet);
+  const candidate = clear ? undefined : existing ? {wallet:existing} : await walletSource(ctx,before,source,prompt,resumeChange);
   const wallet = candidate?.wallet ?? null;
   const provision = candidate?.provision;
   if (wallet && wallet.network !== before.network) throw new ProfileError('NETWORK_MISMATCH','Choose a wallet on the exact Marketplace payout network.');
   const needsChange = !wallet || before.address !== wallet.address;
+  if (needsChange && !before.changesEnabled) throw paused();
   const controller = needsChange ? await controllerWallet(ctx) : undefined;
   const inspect = () => localReview(ctx,wallet,controller,provision);
   const reviewed = await inspect();
   await provision?.validate();
   let change: Change | undefined;
+  let pair: ReturnType<typeof payoutApprovals> | undefined;
   if (controller) {
     const authorizingNetwork = proofNetwork(controller);
     const reusable = saved && saved.authorizingNetwork === authorizingNetwork && isDeepStrictEqual(saved.wallet,wallet)
       && isDeepStrictEqual(saved.before,before) && (!saved.proofs || [saved.proofs.authorizingProof,saved.proofs.destinationProof]
         .every(item => !item || Date.parse(item.expiresAt) > Date.now()));
     change = saved && reusable ? saved : {requestId:randomUUID(),before,wallet,authorizingNetwork};
+    // An interrupted first publication must return to the same immutable Nano journal.
+    if (provision && provision.asset === 'XNO') change.nanoIntent = provision.intent;
     pin();
     journal.save(change);
     if (!change.proofs) {
       try {
         change.proofs = await issueChange(api,change);
-        payoutApprovals(profile,change);
+        pair = payoutApprovals(profile,change);
         journal.save(change);
       } catch (error) {
         if (definitive(error) || error instanceof ProfileError) journal.save(null);
@@ -240,7 +264,7 @@ async function configure(store: MarketplaceProfileStore, api: MarketplaceApiClie
       }
     }
   }
-  const pair = change && payoutApprovals(profile,change);
+  if (change) pair ??= payoutApprovals(profile,change);
   const resultAddress = wallet?.address ?? before.fallbackAddress;
   const needsGrant = wallet && (!isDeepStrictEqual(wallet,reviewed.selected) || !reviewed.destination?.receive);
   if (wallet && !needsChange && !needsGrant) return {status:'ready',payout:before,optionalReceiver:receiverHint(wallet)};
@@ -263,18 +287,17 @@ async function configure(store: MarketplaceProfileStore, api: MarketplaceApiClie
   let granted = false;
   const check = async () => {
     pin();
-    if (change) payoutApprovals(profile,change);
     await provision?.validate();
     if (!isDeepStrictEqual(expected(),await inspect())) throw changed();
     pin();
-    if (change) payoutApprovals(profile,change);
+    if (change && proofsExpired(change)) throw new ProfileError('APPROVAL_EXPIRED','The payout proofs expired. Review the current destination again.');
   };
   const expected = () => granted && wallet ? withReceiveGrant(reviewed,wallet) : reviewed;
   try {
     if (!isDeepStrictEqual(before,await currentPayout(api,asset))) throw changed();
     await check();
     if (provision) { await provision.commit(); await check(); }
-    const signatures = change && controller && await signChange(profile,change,controller,check);
+    const signatures = change && pair && controller && await signChange(pair,change,controller,check);
     if (needsGrant) {
       await saveEarningWallet(home,profile,wallet,true,true,{...reviewed,selected:reviewed.selected ?? undefined,destination:reviewed.destination!});
       granted = true;
@@ -287,9 +310,10 @@ async function configure(store: MarketplaceProfileStore, api: MarketplaceApiClie
       await check();
     }
     if (change && signatures) {
+      delete change.nanoIntent;
       change.signed = {...signatures,reviewDigest:mutationHash(expected())};
       journal.save(change);
-      return await submit(change,false,check);
+      return await submit(change,false,check,pair);
     }
     const payout = await currentPayout(api,asset);
     if (!isDeepStrictEqual(before,payout)) throw changed();
@@ -300,10 +324,10 @@ async function configure(store: MarketplaceProfileStore, api: MarketplaceApiClie
     throw error;
   }
 
-  async function submit(change: Change, recovered: boolean, checkCurrent: () => Promise<void>) {
+  async function submit(change: Change, recovered: boolean, checkCurrent: () => Promise<void>, approved?: ReturnType<typeof payoutApprovals>) {
     let completed: Payout;
     try {
-      completed = await completeChange(api,profile,change,checkCurrent);
+      completed = await completeChange(api,approved ?? payoutApprovals(profile,change,true),change,checkCurrent);
     } catch (error) {
       if (error instanceof ProfileError) {
         if (!recovered) journal.save(null);
@@ -326,6 +350,11 @@ async function configure(store: MarketplaceProfileStore, api: MarketplaceApiClie
       changeId:change.requestId,recovered,completed,payout,
       ...(effective && change.wallet && {optionalReceiver:receiverHint(change.wallet)})};
   }
+}
+
+function proofsExpired(change: Change) {
+  return [change.proofs?.authorizingProof,change.proofs?.destinationProof]
+    .some(proof => proof && Date.parse(proof.expiresAt) <= Date.now());
 }
 
 function definitive(error: unknown) {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { access, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { access, link, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -12,7 +12,9 @@ const moduleUrl = path => pathToFileURL(join(cliDirectory, 'dist', path)).href;
 const { AttoApplication } = await import(moduleUrl('application/app.js'));
 const { StateStore } = await import(moduleUrl('storage/state.js'));
 const { OsSecretStore } = await import(moduleUrl('storage/secrets.js'));
-const { inspectMarketplaceWalletSetup, setMarketplaceReceiveGrant, withUnchangedMarketplaceWalletSetup } = await import(moduleUrl('internal-marketplace.js'));
+const { inspectMarketplaceWalletSetup, setMarketplaceReceiveGrant, withUnchangedMarketplaceWalletSetup,
+  inspectReceivingStatus, inspectMarketplaceAttoReceipt } = await import(moduleUrl('internal-marketplace.js'));
+const { BackgroundReceiver } = await import(moduleUrl('wallet/background-receive.js'));
 const recoveryPhrase = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art';
 
 function terminal(t, enabled = true) {
@@ -61,6 +63,120 @@ function savedRows(directory) {
 function options(f, expected) {
   return { directory: f.directory, index: 0, expected, terminalConfirmed: true };
 }
+
+function receiptInput(directory) {
+  const { identity } = inspectReceivingStatus(directory);
+  return { directory, index: 0, address: identity.address, network: 'atto:live', sendHash: 'AB'.repeat(32), amountAtomic: '1' };
+}
+
+test('read-only receiving and receipt checks accept extra settings and require the fields each uses', async t => {
+  const { directory } = await fixture(t);
+  const input = receiptInput(directory);
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    requests.push(url);
+    return new Response(null, { status: 404 });
+  });
+  const store = new StateStore(directory);
+  try {
+    const settings = { ...store.get('settings'), nodeUrl: 'http://127.0.0.1:8080', futureSetting: true };
+    store.set('settings', settings);
+    const before = store.entries('');
+    assert.equal(inspectReceivingStatus(directory).settings.minReceiveRaw, '1');
+    assert.deepEqual(await inspectMarketplaceAttoReceipt(input), { state: 'UNKNOWN', balanceAtomic: '0' });
+    assert.equal(requests.length, 2);
+    assert.deepEqual(store.entries(''), before);
+    const addresses=store.get('addresses');
+    for (const row of [null,{...addresses[0],address:'invalid'},{...addresses[0],publicKey:42}]) {
+      store.set('addresses',[row]);
+      assert.throws(() => inspectReceivingStatus(directory), {code:'WALLET_SETUP_REQUIRED'});
+      assert.deepEqual(await inspectMarketplaceAttoReceipt(input),{state:'UNKNOWN'});
+    }
+    store.set('addresses',addresses);
+    store.set('settings',{...settings,minReceiveRaw:'not an amount'});
+    assert.throws(() => inspectReceivingStatus(directory), {code:'WALLET_SETUP_REQUIRED'});
+    for (const key of ['network', 'autoReceive', 'minReceiveRaw']) {
+      store.set('settings', { ...settings, [key]: undefined });
+      assert.throws(() => inspectReceivingStatus(directory), { code: 'WALLET_SETUP_REQUIRED' });
+    }
+    for (const change of [{ network: undefined }, { nodeUrl: undefined }, { nodeUrl: 'http://user:pass@localhost' }]) {
+      store.set('settings', { ...settings, ...change });
+      assert.deepEqual(await inspectMarketplaceAttoReceipt(input), { state: 'UNKNOWN' });
+    }
+    store.set('settings', settings);
+    store.set('wallet.reset', { fingerprint: 'interrupted' });
+    assert.throws(() => inspectReceivingStatus(directory), { code: 'WALLET_SETUP_REQUIRED' });
+    assert.deepEqual(await inspectMarketplaceAttoReceipt(input), { state: 'UNKNOWN' });
+    assert.equal(requests.length, 2);
+  } finally { store.close(); }
+});
+
+test('read-only inspections check the version and settings table before reading any wallet row', async t => {
+  const { directory } = await fixture(t);
+  const input = receiptInput(directory);
+  const db = new DatabaseSync(join(directory, 'state.sqlite'));
+  try {
+    for (const sql of ["PRAGMA user_version=99; UPDATE settings SET value='invalid JSON' WHERE key='identity'",
+      'DROP TABLE settings; PRAGMA user_version=2']) {
+      db.exec(sql);
+      assert.throws(() => inspectReceivingStatus(directory), { code: 'WALLET_SETUP_REQUIRED' });
+      assert.deepEqual(await inspectMarketplaceAttoReceipt(input), { state: 'UNKNOWN' });
+    }
+  } finally { db.close(); }
+});
+
+test('read-only inspections reject linked SQLite sidecars before opening either database', async t => {
+  const { root, directory } = await fixture(t);
+  const input = receiptInput(directory);
+  const target = join(root, 'unrelated');
+  await writeFile(target, 'preserve', { mode: 0o600 });
+  for (const name of ['state.sqlite-journal', 'lifecycle.sqlite-wal', 'lifecycle.sqlite-shm']) {
+    const sidecar = join(directory, name);
+    await link(target, sidecar);
+    try {
+      assert.throws(() => inspectReceivingStatus(directory), { code: 'PRIVATE_PERMISSIONS' });
+      await assert.rejects(inspectMarketplaceAttoReceipt(input), { code: 'PRIVATE_PERMISSIONS' });
+    } finally { await rm(sidecar); }
+  }
+});
+
+test('read-only inspection detects a live receiver without a writer probe and treats legacy or unsafe locks as unknown', async t => {
+  const { directory, root } = await fixture(t);
+  const store = new StateStore(directory);
+  const receiver = new BackgroundReceiver(store);
+  const state = () => inspectReceivingStatus(directory).backgroundReceive.state;
+  try {
+    assert.equal(state(), 'stopped');
+    const token = 'inspection';
+    store.set('receive.background', { token, state: 'running', desired: true, lastError: null });
+    assert.equal(state(), 'unknown');
+    await assert.rejects(access(join(directory, 'process-locks')), { code: 'ENOENT' });
+    const release = receiver.claim(token);
+    try {
+      const before = store.entries('');
+      const calls = t.mock.method(DatabaseSync.prototype, 'exec');
+      try {
+        assert.equal(state(), 'running');
+        assert.ok(calls.mock.calls.every(call => !/BEGIN (IMMEDIATE|EXCLUSIVE)/i.test(call.arguments[0])));
+      } finally { calls.mock.restore(); }
+      assert.deepEqual(store.entries(''), before);
+      assert.equal(receiver.status().state, 'running');
+      const sidecar = join(directory, 'process-locks', 'receive-daemon.sqlite-shm');
+      const unrelated = join(root, 'unrelated');
+      await writeFile(unrelated, 'preserve', { mode: 0o600 });
+      await link(unrelated, sidecar);
+      try { assert.equal(state(), 'unknown'); } finally { await rm(sidecar); }
+    } finally { release(); }
+    const legacy = store.tryProcessLock('receive-daemon');
+    try {
+      assert.equal(state(), 'unknown');
+      assert.equal(receiver.status().state, 'running');
+    } finally { legacy(); }
+    assert.equal(receiver.status().state, 'stopped');
+    receiver.update(token, { state: 'stopped', desired: false });
+    assert.equal(state(), 'stopped');
+  } finally { store.close(); }
+});
 
 test('saved wallet inspection and unchanged selection preserve every public row without credentials or networking', async t => {
   // Given a wallet with active grants, unfinished payments, and a pending proposal.

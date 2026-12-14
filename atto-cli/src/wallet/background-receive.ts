@@ -14,7 +14,7 @@ interface ReceiverRecord {
   lastError: ReturnType<typeof errorResult> | null;
 }
 export interface BackgroundReceiveStatus {
-  state: 'running' | 'stopping' | 'stopped';
+  state: 'running' | 'stopping' | 'stopped' | 'unknown';
   lastError: ReturnType<typeof errorResult> | null;
 }
 
@@ -25,10 +25,11 @@ export function requireReceivingProfile(store: StateStore): void {
   if (!store.get<WalletAddress[]>('addresses')?.some(address => address.active)) throw new AttoError('NO_ACTIVE_ACCOUNTS', 'Add or activate a wallet address before receiving.');
 }
 
-export function backgroundReceiveStatus(store: Pick<StateStore, 'get'>, isLive: () => boolean): BackgroundReceiveStatus {
+export function backgroundReceiveStatus(store: Pick<StateStore, 'get'>, isLive: () => boolean | undefined): BackgroundReceiveStatus {
   const record = store.get<ReceiverRecord>(KEY);
   if (!record) return { state: 'stopped', lastError: null };
   const live = isLive();
+  if (live === undefined) return { state: record.state === 'stopped' ? 'stopped' : 'unknown', lastError: record.lastError };
   const lastError = record.lastError ?? (!live && record.state !== 'stopped'
     ? errorResult(new AttoError('RECEIVER_EXITED', 'The background receiver exited. Start it again with atto wallet receive --background.')) : null);
   return { state: live ? record.desired ? 'running' : 'stopping' : 'stopped', lastError };
@@ -102,7 +103,7 @@ export class BackgroundReceiver {
   claim(token: string): (() => void) | undefined {
     return this.store.transaction(() => {
       if (this.stopping(token)) return;
-      return this.store.tryProcessLock('receive-daemon');
+      return this.store.tryProcessLock('receive-daemon', 'exclusive');
     });
   }
 

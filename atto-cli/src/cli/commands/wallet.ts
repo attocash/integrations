@@ -105,7 +105,13 @@ export function registerWalletCommands(context: CliContext): void {
       .action(async index => {
         requireTerminal();
         const { directory } = inspectWalletProfile(program.opts().dataDir);
-        const expected = await inspectMarketplaceWalletSetup({ directory, index });
+        const expected = await inspectMarketplaceWalletSetup({ directory, index }).catch(error => {
+          if (error instanceof AttoError && error.code === 'MARKETPLACE_ADVANCED_SETUP_REQUIRED') {
+            throw new AttoError('ADDRESS_NOT_DERIVED', `No address is saved at index ${index}. Check this profile with atto address list.`
+              + (enabled ? ` To add that index, run atto address derive ${index} in the same profile.` : ''));
+          }
+          throw error;
+        });
         const { address, network, access, pool, formattedLimits, settings, receiveIndexes } = expected;
         const effectiveReceive = enabled || access === 'spend';
         process.stderr.write(formatHumanResult({ directory, network, index, address, representative: settings.representative,

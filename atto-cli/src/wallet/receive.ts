@@ -1,14 +1,28 @@
-import { type AttoBlock, AttoOpenBlock, AttoReceiveBlock, AttoSeed, AttoSendBlock, AttoTransaction, toAttoIndex } from '@attocash/commons-core';
+import { type AttoBlock, AttoOpenBlock, AttoReceiveBlock, AttoSeed, AttoSendBlock, AttoTransaction } from '@attocash/commons-core';
 import { parseAddress } from '../domain/address.js';
 import { amountOutput, amountRaw } from '../domain/amount.js';
 import { AttoError } from '../domain/errors.js';
 import { NodeReader, publicModel } from '../network/reader.js';
 import type { StateStore } from '../storage/state.js';
-import { signingWallet } from './signing.js';
+import { publishTransaction, signingWallet } from './signing.js';
 import type { ReceiveRequest, WalletAddress, WalletSettings } from './types.js';
 import type { WalletWork } from './work.js';
 
-interface ReceiveRecord { hash: string; index: number; blockHash: string; sourceAddress?: string; network?: string; amountAtomic?: string; result?: unknown }
+interface ReceiveRecord {
+  hash: string;
+  index: number;
+  blockHash: string;
+  sourceAddress?: string;
+  network?: string;
+  amountAtomic?: string;
+  transactionJson?: string;
+  result?: unknown;
+}
+
+function matchesReceive(block: AttoBlock, address: string, network: string, hash: string): boolean {
+  return (block instanceof AttoOpenBlock || block instanceof AttoReceiveBlock)
+    && block.address.value === address && block.network.name === network && block.sendHash.toString() === hash;
+}
 
 /** Owns receive candidates, recovery, and the account fence shared with payments. */
 export class WalletReceiver {
@@ -46,12 +60,72 @@ export class WalletReceiver {
   private privateReceiveBinding(record: ReceiveRecord, index: number, hash: string) {
     const network = this.context.settings().network;
     const address = this.context.address(index).address;
-    const hasPrivateBinding = record.sourceAddress !== undefined || record.network !== undefined;
+    const hasPrivateBinding = record.sourceAddress !== undefined || record.network !== undefined || record.transactionJson !== undefined;
     if (record.hash !== hash || record.index !== index || !/^[A-F0-9]{64}$/.test(record.blockHash)
       || hasPrivateBinding && (record.sourceAddress !== address || record.network !== network)) {
       throw new AttoError('INVALID_STATE', 'The saved receive candidate does not match this wallet account and network.');
     }
     return { hash: record.blockHash, index, sendHash: hash, sourceAddress: address, network };
+  }
+
+  /** A local signature authorizes observation only. It is never evidence of publication. */
+  private async recoverPrivateReceive(key: string, prior: ReceiveRecord, index: number, hash: string) {
+    const binding = this.privateReceiveBinding(prior, index, hash);
+    const savedAmount = this.savedReceiveAmount(prior);
+    const mismatch = () => new AttoError('TRANSACTION_MISMATCH', 'The transaction does not match the original receive candidate.');
+    const validate = async (transaction: AttoTransaction) => {
+      if (transaction.hash.toString() !== prior.blockHash || !matchesReceive(transaction.block, binding.sourceAddress, binding.network, hash)
+        || !await transaction.isValid()) throw mismatch();
+    };
+    let candidate: AttoTransaction | undefined;
+    if (prior.transactionJson !== undefined) {
+      try { candidate = AttoTransaction.fromJson(prior.transactionJson); }
+      catch { throw mismatch(); }
+      if (candidate.toJson() !== prior.transactionJson || savedAmount === undefined) throw mismatch();
+      await validate(candidate);
+    }
+    let transaction: AttoTransaction | null;
+    if (prior.result) {
+      const result = prior.result as { hash?: unknown; transaction?: unknown };
+      if (typeof result.hash !== 'string' || result.hash.toUpperCase() !== prior.blockHash) throw mismatch();
+      try { transaction = AttoTransaction.fromJson(JSON.stringify(result.transaction)); }
+      catch { throw mismatch(); }
+    } else {
+      const reader = this.context.reader();
+      try {
+        transaction = await reader.transaction(prior.blockHash);
+        // Only the original Marketplace path can reauthorize a retained broadcast.
+        // Another receiver must never sign a replacement or bypass the host grant.
+        if (!transaction && candidate && this.context.internalMarketplaceReceiveSafety) {
+          const block = candidate.block;
+          const current = await reader.account(binding.sourceAddress);
+          const extendsFrontier = block instanceof AttoOpenBlock ? !current
+            : block instanceof AttoReceiveBlock && current?.address.value === binding.sourceAddress
+              && current.network.name === binding.network && current.lastTransactionHash.toString() === block.previous.toString();
+          if (extendsFrontier && BigInt(block.balance.toString()) - BigInt(current?.balance.toString() ?? '0') === BigInt(savedAmount!)) {
+            await publishTransaction(candidate, this.context.settings(), () => this.context.store.withWalletLock(async () => {
+              this.context.requireReceive(index, undefined, block);
+              this.context.requireAccountAvailable(index);
+              if (this.context.settings().network !== binding.network || this.context.address(index).address !== binding.sourceAddress) throw mismatch();
+            }));
+            transaction = candidate;
+          }
+        }
+      } catch {
+        // Unavailable evidence, withdrawn authority and uncertain publication all preserve the candidate.
+        transaction = null;
+      }
+    }
+    if (transaction) await validate(transaction);
+    const amount = savedAmount ?? await this.recoverReceiveAmount(hash, binding.sourceAddress);
+    if (!transaction) return { status: 'unknown', ...binding, amountAtomic: amount };
+    if (prior.result) {
+      return (prior.result as { amount?: unknown }).amount === undefined
+        ? { ...(prior.result as Record<string, unknown>), amount: amountOutput(amount) } : prior.result;
+    }
+    const result = { ...this.result(transaction, 'received'), index, amount: amountOutput(amount) };
+    this.context.store.set(key, { ...prior, result });
+    return result;
   }
 
   private savedReceiveAmount(record: ReceiveRecord): string | undefined {
@@ -109,49 +183,25 @@ export class WalletReceiver {
     if (automatic && !this.context.receivingAllowed()) throw new AttoError('AUTO_RECEIVE_DISABLED', 'Automatic receiving is stopping.');
     const index = request.index ?? 0;
     const operation = async () => {
-      await this.context.store.withWalletLock(async () => {
-        this.context.requireReceive(index, request.representative);
+      const hash = request.hash.toUpperCase();
+      const privateReceive = this.context.internalMarketplaceReceiveSafety;
+      const { network, key, prior } = await this.context.store.withWalletLock(async () => {
+        const network = this.context.settings().network;
+        const key = `receive.${network}.${hash}`;
+        const prior = this.context.store.get<ReceiveRecord>(key);
+        // Only a retained private candidate can be reconciled after revoke. Standalone and
+        // legacy journals keep their original approval requirements.
+        const observation = privateReceive && prior?.index === index && prior.hash === hash
+          && typeof prior.transactionJson === 'string' && request.representative === undefined;
+        if (!observation) this.context.requireReceive(index, request.representative);
         this.context.requireAccountAvailable(index);
-        this.requireReceivesResolved([index], request.hash.toUpperCase());
+        this.requireReceivesResolved([index], hash);
+        return { network, key, prior };
       });
       if (automatic && !this.context.settings().autoReceive) throw new AttoError('AUTO_RECEIVE_DISABLED', 'Automatic receiving is disabled.');
       const address = this.context.address(index, automatic);
-      const hash = request.hash.toUpperCase();
-      const key = `receive.${this.context.settings().network}.${hash}`;
-      const prior = this.context.store.get<ReceiveRecord>(key);
       if (prior && prior.index !== index) throw new AttoError('WRONG_RECEIVER', 'This receivable belongs to a different address.');
-      if (prior && this.context.internalMarketplaceReceiveSafety) {
-        const binding = this.privateReceiveBinding(prior, index, hash);
-        const savedAmount = this.savedReceiveAmount(prior);
-        let transaction: AttoTransaction | null;
-        if (prior.result) {
-          try { transaction = AttoTransaction.fromJson(JSON.stringify((prior.result as { transaction?: unknown }).transaction)); }
-          catch { throw new AttoError('TRANSACTION_MISMATCH', 'The saved transaction does not match the original receive candidate.'); }
-        } else {
-          try { transaction = await this.context.reader().transaction(prior.blockHash); }
-          catch { transaction = null; }
-        }
-        if (transaction) {
-          const block = transaction.block;
-          if (transaction.hash.toString() !== prior.blockHash || !await transaction.isValid()
-            || !(block instanceof AttoOpenBlock || block instanceof AttoReceiveBlock)
-            || block.address.value !== address.address || block.network.name !== this.context.settings().network || block.sendHash.toString() !== hash
-            || prior.result && (typeof (prior.result as { hash?: unknown }).hash !== 'string'
-              || (prior.result as { hash: string }).hash.toUpperCase() !== prior.blockHash)) {
-            throw new AttoError('TRANSACTION_MISMATCH', 'The observed transaction does not match the original receive candidate.');
-          }
-        }
-        const amount = savedAmount ?? await this.recoverReceiveAmount(hash, address.address);
-        if (!transaction) return { status: 'unknown', ...binding, amountAtomic: amount };
-        if (prior.result) {
-          return (prior.result as { amount?: unknown }).amount === undefined
-            ? { ...(prior.result as Record<string, unknown>), amount: amountOutput(amount) } : prior.result;
-        }
-        const result = { ...this.result(transaction, 'received'), index, amount: amountOutput(amount) };
-        this.context.store.set(key, { ...prior, result });
-        this.context.work.prepareConfirmed(transaction.block);
-        return result;
-      }
+      if (prior && (privateReceive || prior.transactionJson !== undefined)) return this.recoverPrivateReceive(key, prior, index, hash);
       if (prior?.result) return prior.result;
       if (prior) {
         const transaction = await this.context.reader().transaction(prior.blockHash);
@@ -177,30 +227,36 @@ export class WalletReceiver {
         }
       };
       checkAutomatic();
+      const checkReceive = (block: AttoBlock) => {
+        this.context.requireReceive(index, request.representative, block);
+        this.context.requireAccountAvailable(index);
+        checkAutomatic();
+        if (!matchesReceive(block, address.address, network, hash) || network !== this.context.settings().network) {
+          throw new AttoError('TRANSACTION_MISMATCH', 'The transaction does not match the requested receive.');
+        }
+      };
+      const record = (transaction: AttoTransaction): ReceiveRecord => ({
+        hash, index, blockHash: transaction.hash.toString(),
+        ...(privateReceive ? { sourceAddress: address.address, network, amountAtomic: receivable.amount.toString(),
+          transactionJson: transaction.toJson() } : {}),
+      });
       const seed = await this.context.seed();
       let wallet: Awaited<ReturnType<typeof signingWallet>>['wallet'] | undefined;
       try {
-        const execution = await signingWallet(seed, index, this.context.settings(), async block => {
-          await this.context.store.withWalletLock(async () => {
-            this.context.requireReceive(index, request.representative, block);
-            this.context.requireAccountAvailable(index);
-            checkAutomatic();
-            this.context.store.set(key, { hash, index, blockHash: block.hash.toString(),
-              ...(this.context.internalMarketplaceReceiveSafety ? { sourceAddress: address.address, network: this.context.settings().network,
-                amountAtomic: receivable.amount.toString() } : {}) } satisfies ReceiveRecord);
-          });
-        }, this.context.work.worker());
+        const execution = await signingWallet(seed, index, this.context.settings(), checkReceive,
+          this.context.work.worker(), undefined, transaction => this.context.store.withWalletLock(async () => {
+            // All receivers share this journal. Failed work cannot have published a transaction.
+            checkReceive(transaction.block);
+            this.context.store.set(key, record(transaction));
+          }), sign => this.context.store.withWalletLock(sign));
         wallet = execution.wallet;
         const transaction = await wallet.receive(receivable, parseAddress(request.representative ?? this.context.settings().representative), null);
         const result = { ...this.result(transaction, 'received'), index, amount: amountOutput(receivable.amount.toString()) };
-        this.context.store.set(key, { hash, index, blockHash: transaction.hash.toString(), result,
-          ...(this.context.internalMarketplaceReceiveSafety ? { sourceAddress: address.address, network: this.context.settings().network,
-            amountAtomic: receivable.amount.toString() } : {}) } satisfies ReceiveRecord);
+        this.context.store.set(key, { ...record(transaction), result });
         this.context.work.prepareConfirmed(transaction.block);
         return result;
       } catch (error) {
-        if (this.context.internalMarketplaceReceiveSafety) {
-          this.context.requireReceive(index, request.representative);
+        if (privateReceive) {
           const candidate = this.context.store.get<ReceiveRecord>(key);
           if (candidate && !candidate.result) {
             const binding = this.privateReceiveBinding(candidate, index, hash);

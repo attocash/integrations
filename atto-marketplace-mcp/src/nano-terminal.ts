@@ -6,7 +6,7 @@ import { initializeMarketplaceRecoveryWallet } from '@attocash/cli/internal-mark
 import { existsSync } from 'node:fs';
 import {readWalletSelection,saveWalletSelection} from './wallet-preferences.js';
 import {ensurePrivateDirectory} from './private-directory.js';
-import { managedWalletEnvironment } from './wallet-home.js';
+import { walletEnvironment } from './wallet-home.js';
 import { ProfileError } from './profile-store.js';
 import { callWallet } from './wallet-process.js';
 import { defaultNanoRpcUrl, usesMarketplaceWork } from './nano-work.js';
@@ -104,7 +104,7 @@ export async function runNanoTerminal(argv:string[],env:NodeJS.ProcessEnv):Promi
   writeTerminalResult({status:'wallet-configured',...result},output.json);
 }
 function environment(home:string|undefined,env:NodeJS.ProcessEnv):NodeJS.ProcessEnv {
-  return managedWalletEnvironment(resolve(home??env.MARKETPLACE_MCP_HOME??defaultMarketplaceHome(env)),env);
+  return walletEnvironment(resolve(home??env.MARKETPLACE_MCP_HOME??defaultMarketplaceHome(env)),env);
 }
 function requireTerminal():void {
   requireInteractiveTerminal('Marketplace wallet setup and approvals require an interactive local terminal.');

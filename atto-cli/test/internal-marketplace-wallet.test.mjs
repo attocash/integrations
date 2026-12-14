@@ -77,6 +77,7 @@ test('private RECEIVE lost acknowledgement retains one candidate across restart 
   assert.equal(saved.blockHash, pending.hash);
   assert.equal(saved.sourceAddress, f.addresses[1].address);
   assert.equal(saved.network, 'LOCAL');
+  assert.equal(saved.transactionJson, f.state.publicationAttempts[1].toJson());
   assert.equal(saved.result, undefined);
   assert.equal(f.state.publicationAttempts.length, 2);
   await mcp.close();
@@ -100,6 +101,60 @@ test('private RECEIVE lost acknowledgement retains one candidate across restart 
   const sent = await resumed.call('send', outgoing);
   assert.equal(sent.status, 'published');
   assert.equal(f.state.publicationAttempts.length, 3);
+});
+
+test('revocation during work stops private RECEIVE before persistence and publication', { timeout: 20_000 }, async t => {
+  const f = await fixture(t, [10, 0], undefined, '100', undefined, { internalMarketplaceReceiveSafety: true });
+  const incoming = await f.app.call('send', { index: 0, destination: f.addresses[1].address,
+    amount: '1', unit: 'RAW', requestId: 'private-work-revocation' });
+  const mcp = f.open('mcp');
+  const worker = mcp.work.worker();
+  mcp.work.worker = () => ({ workBlock: async block => {
+    assert.equal(f.app.store.get(`receive.LOCAL.${incoming.hash}`), undefined);
+    await f.approve({ indexes: [0], consolidate: false }, 'read-only');
+    return worker.workBlock(block);
+  } });
+  await assert.rejects(mcp.call('receive', { index: 1, hash: incoming.hash }), { code: 'MCP_READ_ONLY' });
+  assert.equal(f.app.store.get(`receive.LOCAL.${incoming.hash}`), undefined);
+  assert.equal(f.state.publicationAttempts.length, 1);
+});
+
+test('revoked private RECEIVE can only observe and reconcile its original signed candidate', { timeout: 20_000 }, async t => {
+  const f = await fixture(t, [10, 0], undefined, '100', undefined, { internalMarketplaceReceiveSafety: true });
+  const { hash } = await f.app.call('send', { index: 0, destination: f.addresses[1].address,
+    amount: '1', unit: 'RAW', requestId: 'private-receive-revoke' });
+  await f.approve({ indexes: [0], consolidate: false }, 'read-only');
+  f.app.store.set('wallet.receiveGrants', [{ directory: f.directory, fingerprint: f.app.store.get('identity').fingerprint,
+    address: f.addresses[1].address, index: 1, network: 'LOCAL' }]);
+  const mcp = f.open('mcp');
+  f.state.failPublication = 2;
+  f.state.hideHashLookup = true;
+  const args = { index: 1, hash };
+  const pending = await mcp.call('receive', args);
+  assert.equal(pending.status, 'unknown');
+  await mcp.close();
+  f.app.store.set('wallet.receiveGrants', []);
+  f.forbidSecrets();
+  const reads = f.secretReads;
+  const restarted = f.open('mcp', { internalMarketplaceAuthorizeWrite: () => assert.fail('Observation cannot request write authority') });
+  const key = `receive.LOCAL.${hash}`;
+  const saved = f.app.store.get(key);
+  await assert.rejects(restarted.call('receive', { index: 1, hash: 'AA'.repeat(32) }), { code: 'MCP_READ_ONLY' });
+  await assert.rejects(restarted.call('receive', { index: 0, hash }), { code: 'MCP_READ_ONLY' });
+  f.app.store.set(key, { hash, index: 1, blockHash: pending.hash });
+  await assert.rejects(restarted.call('receive', args), { code: 'MCP_READ_ONLY' });
+  f.app.store.set(key, { ...saved, transactionJson: f.state.publications[0].toJson() });
+  await assert.rejects(restarted.call('receive', args), { code: 'TRANSACTION_MISMATCH' });
+  f.app.store.set(key, saved);
+  assert.deepEqual(await restarted.call('receive', args), pending);
+  assert.deepEqual(f.app.store.get(key), saved);
+  f.state.hideHashLookup = false;
+  const received = await restarted.call('receive', args);
+  assert.equal(received.status, 'received');
+  assert.equal(received.hash, pending.hash);
+  assert.deepEqual(await restarted.call('receive', args), received);
+  assert.equal(f.secretReads, reads);
+  assert.equal(f.state.publicationAttempts.length, 2);
 });
 
 test('private RECEIVE never converts missing input or mismatched persisted identity into a pending observation', async t => {

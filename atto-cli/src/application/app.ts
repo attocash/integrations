@@ -168,7 +168,7 @@ export class AttoApplication {
     this.lifecycle.requireResetFinished();
     if (this.mcp && this.ledger.mcpAccess() !== 'spend') {
       if (!receiveIndexes(this.store).includes(index)) {
-        throw new AttoError('MCP_READ_ONLY', 'Receiving at this index requires a local receive grant or MCP spending access.');
+        throw new AttoError('MCP_READ_ONLY', `Receiving at index ${index} requires a local receive grant or MCP spending access. To approve receiving only, run atto wallet receive grant ${index} in this profile’s local terminal.`);
       }
       if (representative !== undefined || (block instanceof AttoOpenBlock && block.representativeAddress.value !== this.settings().representative)) {
         throw new AttoError('MCP_READ_ONLY', 'Receive-only access uses the configured representative. Omit the representative override.');
@@ -469,7 +469,8 @@ export class AttoApplication {
     else this.requireReady();
     if (!operation) throw new AttoError('UNKNOWN_OPERATION', 'Unknown Atto operation.');
     const args = parseOperation(operation, input);
-    if (operation.requiresWriteApproval) {
+    // The private receiver distinguishes signed recovery from a new write under the account lock.
+    if (operation.requiresWriteApproval && !(this.internalMarketplaceReceiveSafety && name === 'receive')) {
       if (operation.name === 'receive' || operation.name === 'receive_all') {
         this.requireReceive(args.index as number, args.representative as string | undefined);
       } else this.requireMcpWrite();

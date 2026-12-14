@@ -9,7 +9,7 @@ const packageDirectory=process.env.ATTO_TEST_MARKETPLACE_MCP_PACKAGE_DIR??join(i
 const cliDirectory=process.env.ATTO_TEST_CLI_PACKAGE_DIR??fileURLToPath(new URL('../',import.meta.resolve('@attocash/cli/core')));
 const {AttoApplication}=await import(pathToFileURL(join(cliDirectory,'dist/application/app.js')));
 const {readWalletSelection,saveWalletSelection}=await import(pathToFileURL(join(packageDirectory,'dist/wallet-preferences.js')));
-const {selectedAttoWallet,assertAttoWalletWrite,approveAttoWalletAccess}=await import(pathToFileURL(join(packageDirectory,'dist/wallet-access.js')));
+const {selectedAttoWallet,approveAttoWalletAccess}=await import(pathToFileURL(join(packageDirectory,'dist/wallet-access.js')));
 
 const address=(await AttoPrivateKey.Companion.parse('01'.repeat(32)).toSigner()).address.toString();
 const fingerprint='a'.repeat(64);
@@ -32,14 +32,11 @@ test('Atto native transfer and receive require explicit saved permission',async 
   await saveWalletSelection(f.home,{attoAccess:access});
   const before=await readFile(join(f.home,'profiles.sqlite'));
   // When the narrower Marketplace authority is checked.
-  assert.throws(()=>assertAttoWalletWrite(f.env,status,'receive'),{code:'PERMISSION_DENIED'});
-  assert.throws(()=>assertAttoWalletWrite(f.env,status,'transfer.send'),{code:'PERMISSION_DENIED'});
   // Then existing CLI spend alone did not grant external transfers or mutate state.
   assert.deepEqual(selectedAttoWallet(f.env,status).permissions,{externalTransfers:false,receive:false});
   assert.deepEqual(await readFile(join(f.home,'profiles.sqlite')),before);
   await saveWalletSelection(f.home,{attoAccess:{...access,externalTransfers:true}});
-  assert.doesNotThrow(()=>assertAttoWalletWrite(f.env,status,'transfer.send'));
-  assert.doesNotThrow(()=>assertAttoWalletWrite(f.env,status,'receive'));
+  assert.deepEqual(selectedAttoWallet(f.env,status).permissions,{externalTransfers:true,receive:true});
 });
 
 test('Atto source binding and CLI authority cannot be replaced by Marketplace preferences',async t=>{
@@ -52,11 +49,10 @@ test('Atto source binding and CLI authority cannot be replaced by Marketplace pr
   for(const changed of [{...status,mcpAccess:'read-only'},{...status,pool:{indexes:[0]}}]){
     // Then no Marketplace flag bypasses the underlying spend/pool restriction.
     assert.deepEqual(selectedAttoWallet(f.env,changed).permissions,{externalTransfers:false,receive:false});
-    assert.throws(()=>assertAttoWalletWrite(f.env,changed,'receive'),{code:'PERMISSION_DENIED'});
   }
   assert.throws(()=>selectedAttoWallet({...f.env,MARKETPLACE_MCP_ATTO_WALLET_DATA_DIR:join(f.home,'other')},status),{code:'WALLET_SETUP_REQUIRED'});
   await saveWalletSelection(f.home,{attoAccess:{...access}});
-  assert.throws(()=>assertAttoWalletWrite(f.env,status,'receive'),{code:'PERMISSION_DENIED'});
+  assert.equal(selectedAttoWallet(f.env,status).permissions.receive,false);
 });
 
 test('a shared Atto receive grant is independent of payment access and follows its exact native index',async t=>{
@@ -64,12 +60,10 @@ test('a shared Atto receive grant is independent of payment access and follows i
   const selection=await saveWalletSelection(f.home,{attoDirectory:f.directory,attoAccess:access});
   const native={...status,mcpAccess:'read-only',pool:{indexes:[0]},receiveIndexes:[7]};
   assert.deepEqual(selectedAttoWallet(f.env,native).permissions,{externalTransfers:false,receive:true});
-  assert.doesNotThrow(()=>assertAttoWalletWrite(f.env,native,'receive'));
-  assert.throws(()=>assertAttoWalletWrite(f.env,native,'transfer.send'),{code:'PERMISSION_DENIED'});
-  assert.throws(()=>assertAttoWalletWrite(f.env,{...native,receiveIndexes:[0]},'receive'),{code:'PERMISSION_DENIED'});
+  assert.equal(selectedAttoWallet(f.env,{...native,receiveIndexes:[0]}).permissions.receive,false);
   assert.throws(()=>selectedAttoWallet(f.env,{...native,resetPending:true}),{code:'WALLET_SETUP_REQUIRED'});
   await saveWalletSelection(f.home,selection);
-  assert.throws(()=>assertAttoWalletWrite(f.env,{...native,receiveIndexes:[]},'receive'),{code:'PERMISSION_DENIED'});
+  assert.equal(selectedAttoWallet(f.env,{...native,receiveIndexes:[]}).permissions.receive,false);
 });
 
 test('changing the selected Atto directory never carries purpose approval to another wallet',async t=>{

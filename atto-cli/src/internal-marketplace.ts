@@ -59,6 +59,6 @@ export { parseRelayOffer, parseDurableRelayRequest, decodePaymentHeader, relayPa
   type RelayRequest, type DurableRelayRequest, type WalletRelayRequest, type RelayTerms, type RelayRecord, type RelayOffer } from './marketplace/relay.js';
 export { parseJsonObject } from './marketplace/strict-json.js';
 
-export { inspectMarketplaceAttoReceipt } from './marketplace/earning-receipt.js';
+export { inspectMarketplaceAttoReceipt, readMarketplaceAttoAccount } from './marketplace/earning-receipt.js';
 
 export { inspectReceivingStatus } from './marketplace/receiving-status.js';

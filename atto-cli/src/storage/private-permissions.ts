@@ -1,5 +1,5 @@
 import { chmodSync, closeSync, constants, fsyncSync, lstatSync, openSync, type Stats } from 'node:fs';
-import { dirname, resolve, win32 } from 'node:path';
+import { dirname, join, resolve, win32 } from 'node:path';
 
 export type PrivatePathKind = 'file' | 'directory';
 export interface PrivatePath {
@@ -15,6 +15,16 @@ export function assertPrivatePermissionsBatch(paths: readonly PrivatePath[]): vo
   privatePermissionsBatch(paths, false);
 }
 
+/** SQLite can consult or create coordination files even on a read-only WAL connection. */
+export function assertPrivateDatabases(directory: string, ...names: string[]): void {
+  privatePermissionsBatch([
+    { path: directory, kind: 'directory' },
+    ...names.flatMap(name => ['', '-journal', '-wal', '-shm'].map(suffix => ({
+      path: join(directory, name + suffix), kind: 'file' as const, optional: suffix !== '',
+    }))),
+  ], false, true);
+}
+
 export function assertPrivatePermissions(path: string, kind: PrivatePathKind): void {
   assertPrivatePermissionsBatch([{ path, kind }]);
 }
@@ -24,12 +34,13 @@ export function securePrivatePermissions(path: string, kind: PrivatePathKind): v
   privatePermissionsBatch([{ path, kind }], true);
 }
 
-function privatePermissionsBatch(paths: readonly PrivatePath[], secure: boolean): void {
+function privatePermissionsBatch(paths: readonly PrivatePath[], secure: boolean, singleLink = false): void {
   for (const entry of paths) {
     if (entry.kind !== 'file' && entry.kind !== 'directory') throw privatePermissionsError();
     const path = checkedPath(entry.path);
     try {
       const info = inspectPath(path, entry.kind);
+      if (singleLink && entry.kind === 'file' && info.nlink !== 1) throw privatePermissionsError();
       if (process.platform !== 'win32') {
         const mode = entry.kind === 'directory' ? 0o700 : 0o600;
         if (secure) chmodSync(path, mode);

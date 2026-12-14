@@ -1,11 +1,10 @@
-import { isAbsolute, join } from 'node:path';
 import { AttoOpenBlock, AttoReceiveBlock, AttoSendBlock, AttoTransaction } from '@attocash/commons-core';
-import { parseOperation } from '../application/operations.js';
-import { parseAddress } from '../domain/address.js';
+import { walletSettingsSchema } from '../application/operations.js';
+import { AttoError } from '../domain/errors.js';
 import { NodeReader } from '../network/reader.js';
-import { assertPrivatePermissionsBatch } from '../storage/private-permissions.js';
-import { openReadOnlyState, STATE_SCHEMA_VERSION } from '../storage/state.js';
-import type { WalletAddress, WalletSettings } from '../wallet/types.js';
+import { withReceivingState } from './receiving-status.js';
+
+const receiptSettings = walletSettingsSchema.pick({ network: true, nodeUrl: true, nodeBatchSize: true });
 
 interface ReceiptInput {
   directory: string;
@@ -24,22 +23,32 @@ interface Receipt {
 
 // Setup is terminal-only and can initialize state. Read just the existing public
 // binding and an optional journal hint, releasing SQLite before contacting the node.
-function receiptSource({ directory, index, address, network, sendHash }: ReceiptInput) {
-  if (!isAbsolute(directory)) return;
-  assertPrivatePermissionsBatch([
-    { path: directory, kind: 'directory' },
-    ...['lifecycle.sqlite', 'state.sqlite'].map(file => ({ path: join(directory, file), kind: 'file' as const })),
-  ]);
-  const state = openReadOnlyState(directory, { holdLifecycleLease: true, beginTransaction: true, busyTimeoutMs: 1000 });
-  try {
-    if (state.userVersion !== STATE_SCHEMA_VERSION || state.get('wallet.reset') || !state.get('identity')) return;
-    const settings = parseOperation('wallet_configure', state.get('settings')) as unknown as WalletSettings;
-    const selected = state.get<WalletAddress[]>('addresses')?.find(item => item.index === index);
-    if (!settings.nodeUrl || !settings.network || `atto:${settings.network.toLowerCase()}` !== network ||
-        selected?.address !== address || parseAddress(address).publicKey.toString() !== selected.publicKey.toUpperCase()) return;
-    const hint = state.get<{ blockHash: string }>(`receive.${settings.network}.${sendHash}`);
+function receiptSource({ directory, index, address, network, sendHash }: Omit<ReceiptInput,'amountAtomic' | 'sendHash'> & {sendHash?:string}) {
+  return withReceivingState(directory, (state, _identity, addresses) => {
+    const parsed = receiptSettings.safeParse(state.get('settings'));
+    if (!parsed.success || `atto:${parsed.data.network.toLowerCase()}` !== network
+      || !addresses.some(item => item.index === index && item.address === address)) return;
+    const settings = parsed.data;
+    const hint = sendHash ? state.get<{ blockHash: string }>(`receive.${settings.network}.${sendHash}`) : undefined;
     return { reader: new NodeReader(settings), candidate: hint?.blockHash };
-  } finally { state.close(); }
+  });
+}
+
+/** Recipient reads never initialize an application, migrate a wallet or touch a journal. */
+export async function readMarketplaceAttoAccount(input: Pick<ReceiptInput,'directory' | 'address' | 'index' | 'network'>,
+  operation: 'balance.get' | 'receivable.list', limit = 50) {
+  const source = receiptSource(input);
+  if (!source) throw new AttoError('WALLET_SETUP_REQUIRED', 'Review the earnings account in the local terminal.');
+  const { address, index } = input;
+  if (operation === 'receivable.list') {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new AttoError('INVALID_REQUEST', 'Invalid receivable limit.');
+    return source.reader.list({event:'receivable', addresses:[address], limit});
+  }
+  const account = await source.reader.account(address);
+  if (account && (account.address.value !== address || account.network.name !== source.reader.settings.network)) {
+    throw new AttoError('INVALID_NODE_RESPONSE', 'The node returned an unexpected account.');
+  }
+  return {balances:[{address, index, balance:{raw:account?.balance.toString() ?? '0'}}]};
 }
 
 function linked(transaction: AttoTransaction, input: ReceiptInput): boolean {

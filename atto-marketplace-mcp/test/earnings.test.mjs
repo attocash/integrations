@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from '../../test/support/temporary-directory.mjs';
 import { AttoApplication } from '../../atto-cli/dist/application/app.js';
@@ -9,6 +9,8 @@ import { OsSecretStore } from '../../atto-cli/dist/storage/secrets.js';
 import { inspectMarketplaceWalletSetup } from '@attocash/cli/internal-marketplace';
 import { approveNanoWalletPolicy, loadConfiguration, provisionNanoWallet, verifyNanoMessage } from '@attocash/atto-marketplace-nano-adapter';
 import { validAttoProof } from '../dist/atto-proof.js';
+import { runGuidedSetup } from '../dist/guided-setup.js';
+import { prepareNanoWalletInteractive } from '../dist/nano-setup.js';
 import { runEarnings } from '../dist/earnings.js';
 import { readEarningWallet } from '../dist/earning-wallet.js';
 import { MarketplaceProfileStore } from '../dist/profile-store.js';
@@ -103,13 +105,14 @@ async function fixture(t, asset = 'ATTO') {
     if (state.lost) { state.lost = false; throw new Error('lost response'); }
     return Response.json(state.outcome.route);
   };
-  async function run(command, flags=[], approve=()=> 'APPROVE') {
+  async function run(command, flags=[], approve=()=> 'APPROVE', env={}) {
     const out = process.stdout.write, err = process.stderr.write;
     let output = '';
     process.stdout.write = (chunk,...rest) => {if (typeof chunk !== 'string') return out.call(process.stdout,chunk,...rest); output += chunk; return true;};
     process.stderr.write = (chunk,...rest) => {if (typeof chunk !== 'string') return err.call(process.stderr,chunk,...rest); state.errors += chunk; return true;};
     try {
-      await runEarnings([command,'--asset',asset,'--profile','worker','--home',home,'--json',...flags],{},async question => {
+      if (command === 'guided') await runGuidedSetup(['--home',home,'--profile','worker','--json'],env,async()=>assert.fail('unexpected setup'));
+      else await runEarnings([command,'--asset',asset,'--profile','worker','--home',home,'--json',...flags],env,async question => {
         state.prompts.push(question);
         return approve(question);
       });
@@ -221,6 +224,7 @@ test('clear needs only the authorizer, previews the fallback and works without t
   const f = await fixture(t);
   f.state.route = {...f.state.route,address:f.address,source:'EXPLICIT',revision:4};
   await rm(f.directory,{recursive:true});
+  await writeFile(join(f.nanoDirectory,'receive.sqlite3'),'corrupt unrelated receive DB',{mode:0o600});
   const result = await f.run('clear',[],question=>{
     assert.match(question,/Resulting Address: none/);
     assert.match(question,/Purpose: payout authorizer/);
@@ -267,6 +271,13 @@ test('the Nano recovery wizard provisions a receive-only wallet on the payout ne
   const result = await f.run('setup',[],question=>question.startsWith('Nano wallet:')?'1':'APPROVE');
   assert.equal(result.status,'configured');
   assert.equal(f.state.prompts.length,2);
+  assert.equal(f.selected().directory,join(f.home,'wallets','nano-earnings'));
+  const {managedWalletEnvironment} = await import('../dist/wallet-home.js');
+  const {executeWalletRequest} = await import('../dist/wallet-host.js');
+  const ordinary = managedWalletEnvironment(f.home,{});
+  assert.equal(readEarningWallet(f.home,{...f.profile,id:'another'},'XNO'),undefined);
+  await assert.rejects(executeWalletRequest({asset:'XNO',operation:'identity.list',input:{}},ordinary),{code:'WALLET_SETUP_REQUIRED'});
+  assert.deepEqual((await f.run('guided')).localRecipients.XNO,{address:result.payout.address,network:'nano:dev',receiving:'READY'});
   const wallet = loadConfiguration(f.selected().directory);
   assert.equal(wallet.network,'nano:dev');
   assert.equal(wallet.sourceAddress,result.payout.address);
@@ -288,6 +299,10 @@ test('revocation reports receiving retained through a legacy zero-limit transfer
   });
   assert.equal(result.status,'ready');
   assert.equal(f.state.prepare.length,0);
+  const local = (await f.run('status')).local;
+  assert.equal(local.explicitReceiveGrant,false);
+  assert.equal(local.receiveViaTransfers,true);
+  assert.equal(local.nativeSpending,false);
   const revoked = await f.run('revoke');
   assert.equal(revoked.receive,true);
   assert.match(revoked.notice,/still allow receiving/);
@@ -336,4 +351,101 @@ test('revoking with an unselected default wallet does not require opening its ke
   await rename(f.directory,join(f.home,'wallets','atto'));
   assert.equal((await f.run('revoke')).status,'no-separate-earnings-wallet');
   assert.equal(f.state.keys,0);
+});
+
+for (const asset of ['ATTO','XNO']) {
+  test(`${asset} can bind the existing wallet during a pause and revoke with the controller offline`,async t=>{
+    const f=await fixture(t,asset);
+    Object.assign(f.state.route,{source:'EXPLICIT',revision:4,address:f.address,changesEnabled:false});
+    const flags=['--wallet-dir',f.directory];
+    await assert.rejects(f.run('setup',['--replace',...flags]),{code:'PAYOUT_PAUSED'});
+    assert.equal((await f.run('setup',flags)).status,'ready');
+    assert.equal((await f.run('setup',flags)).status,'ready');
+    assert.equal(f.state.prompts.length,1);
+    assert.deepEqual(f.state.prepare,[]);
+    assert.deepEqual(f.state.complete,[]);
+    const controller=asset==='ATTO'?f.selection.nanoDirectory:f.selection.attoDirectory;
+    if (process.platform !== 'win32') {
+      await chmod(controller,0o755);
+      assert.equal((await f.run('revoke')).receive,false);
+      assert.equal((await f.run('setup',flags)).status,'ready');
+    }
+    await rm(controller,{recursive:true});
+    assert.equal((await f.run('status')).status,'ready');
+    assert.equal((await f.run('revoke')).receive,false);
+    assert.equal((await f.run('status')).status,'receive-approval-required');
+  });
+
+  test(`${asset} controller clears an offline destination also saved as the payer`,async t=>{
+    const f=await fixture(t,asset);
+    await saveWalletSelection(f.home,asset==='ATTO'?{attoDirectory:f.directory}:{nanoDirectory:f.directory});
+    await f.run('setup',['--wallet-dir',f.directory]);
+    await rm(f.directory,{recursive:true});
+    assert.equal((await f.run('clear')).status,'cleared');
+    assert.equal(f.state.complete.length,2);
+  });
+}
+
+test('opposing commands leave a pending signed payout intact until reconciliation',async t=>{
+  const f=await fixture(t);
+  f.state.beforeCommitFailure=true;
+  await assert.rejects(f.run('setup',['--wallet-dir',f.directory]),{code:'MARKETPLACE_UNAVAILABLE'});
+  await assert.rejects(f.run('clear'),{code:'PAYOUT_PENDING'});
+  f.state.beforeCommitFailure=false;
+  assert.equal((await f.run('setup')).status,'configured');
+  f.state.beforeCommitFailure=true;
+  await assert.rejects(f.run('clear'),{code:'MARKETPLACE_UNAVAILABLE'});
+  await assert.rejects(f.run('setup'),{code:'PAYOUT_PENDING'});
+  f.state.beforeCommitFailure=false;
+  assert.equal((await f.run('clear')).status,'cleared');
+  assert.equal(f.state.prepare.length,2);
+  assert.deepEqual(f.state.complete[0],f.state.complete[1]);
+  assert.deepEqual(f.state.complete[2],f.state.complete[3]);
+});
+
+test('fresh clear respects a custom host before preparing a proof or accessing the bundled key',async t=>{
+  const f=await fixture(t,'XNO');
+  Object.assign(f.state.route,{source:'EXPLICIT',revision:4,address:f.address});
+  await assert.rejects(f.run('clear',[],()=>assert.fail('no approval'),{MARKETPLACE_MCP_WALLET_HOST_COMMAND:'/never'}),{code:'WALLET_SETUP_REQUIRED'});
+  assert.equal(f.state.keys,0);
+  assert.deepEqual(f.state.prepare,[]);
+});
+
+for (const explicit of [true,false]) test(`interrupted Nano publication resumes the original journal with ${explicit?'an explicit':'the saved'} path`,async t=>{
+  const f=await fixture(t,'XNO');
+  await assert.rejects(f.run('setup',[],q=>q.startsWith('Nano wallet:')?'1':'cancel'),{code:'APPROVAL_DECLINED'});
+  const dataDir=join(f.home,'wallets','nano-earnings');
+  // Simulate exit after the protected source claimed this directory but before the config was published.
+  await provisionNanoWallet({dataDir,recoveryWalletDirectory:f.selection.attoDirectory,derivationIndex:0,
+    network:'nano:dev',rpcUrl:'http://localhost:17076',origin,audience,terminalConfirmed:true});
+  await rm(join(dataDir,'wallet.json'));
+  await writeFile(join(dataDir,'.nano-'+'a'.repeat(32)+'.tmp'),'interrupted',{mode:0o600});
+  const result=await f.run('setup',explicit?['--wallet-dir',dataDir]:[],q=>{
+    assert.match(q,/Set the earnings destination/);
+    return 'APPROVE';
+  });
+  assert.equal(result.status,'configured');
+  assert.equal(f.state.prepare.length,1);
+  assert.equal(f.selected().directory,dataDir);
+  const config=loadConfiguration(dataDir);
+  assert.equal(config.sourceAddress,f.state.prepare[0].address);
+  assert.deepEqual(config.grants,{externalTransfers:false,controllerPurposes:[]});
+  assert.deepEqual(config.limits,{maxPaymentAtomic:'0',rolling24hAtomic:'0'});
+});
+
+test('ordinary Nano setup offers the claimed mainnet earnings account and requires separate transfer approval',async t=>{
+  const f=await fixture(t,'XNO');
+  const dataDir=join(f.home,'wallets','nano-earnings');
+  await provisionNanoWallet({dataDir,recoveryWalletDirectory:f.selection.attoDirectory,derivationIndex:0,
+    network:'nano:mainnet',rpcUrl:'https://rpc.nano.to',origin,audience,terminalConfirmed:true});
+  const plan=await prepareNanoWalletInteractive({home:f.home,env:{},origin,audience,prompt:async question=>{
+    if (question.startsWith('Nano wallet:')) {assert.ok(question.includes('Reuse existing Nano wallet at '+dataDir));return '1';}
+    assert.match(question,/Nano access/);
+    return '3';
+  }});
+  assert.equal(plan.wallet.directory,dataDir);
+  assert.equal(loadConfiguration(dataDir).grants.externalTransfers,false);
+  await plan.commit();
+  assert.equal(loadConfiguration(dataDir).grants.externalTransfers,true);
+  assert.deepEqual(readWalletSelection(f.home),f.selection);
 });
