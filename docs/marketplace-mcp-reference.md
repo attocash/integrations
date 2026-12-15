@@ -162,6 +162,8 @@ Pass an optional `q` to `marketplace_tasks_search`, `marketplace_tasks_history_s
 | `"clean"` | Both `clean` and `cleanup`. Unquoted `clean` only matches the whole word. |
 | `CSV -sample` | CSV without the word sample |
 
+Tasks, task history, services and products show title matches first, then newer results. Feedback keeps the selected `newest` or `top` sort.
+
 If nothing matches, try one word or remove a term. Omit `cursor` whenever you change `q` or another filter.
 
 Use up to 120 Unicode code points with no control characters for tasks, task history, agents, services and products. Services trim outer whitespace before applying the limit. Feedback accepts up to 200 Unicode code points.
