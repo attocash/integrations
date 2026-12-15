@@ -1,7 +1,7 @@
-import { AttoOpenBlock, AttoReceiveBlock, AttoSendBlock, AttoTransaction } from '@attocash/commons-core';
 import { walletSettingsSchema } from '../application/operations.js';
 import { AttoError } from '../domain/errors.js';
 import { NodeReader } from '../network/reader.js';
+import { inspectCredit, readTransfer } from '../network/receipt.js';
 import { withReceivingState } from './receiving-status.js';
 
 const receiptSettings = walletSettingsSchema.pick({ network: true, nodeUrl: true, nodeBatchSize: true });
@@ -51,39 +51,6 @@ export async function readMarketplaceAttoAccount(input: Pick<ReceiptInput,'direc
   return {balances:[{address, index, balance:{raw:account?.balance.toString() ?? '0'}}]};
 }
 
-function linked(transaction: AttoTransaction, input: ReceiptInput): boolean {
-  const block = transaction.block;
-  return (block instanceof AttoOpenBlock || block instanceof AttoReceiveBlock) &&
-    block.address.value === input.address && block.sendHash.toString() === input.sendHash;
-}
-
-async function recentReceipt(reader: NodeReader, input: ReceiptInput, height: bigint, deadline: AbortSignal) {
-  const limit = 100n;
-  const from = height > limit ? height - limit + 1n : 1n;
-  const done = new AbortController();
-  let remaining = height - from + 1n;
-  let match: AttoTransaction | undefined;
-  await reader.stream({
-    event: 'transaction', addresses: [input.address], fromHeight: String(from), toHeight: String(height),
-  }, transaction => {
-    if (transaction instanceof AttoTransaction && linked(transaction, input)) match = transaction;
-    if (match || --remaining === 0n) done.abort();
-  }, AbortSignal.any([deadline, done.signal, AbortSignal.timeout(3000)]));
-  return match;
-}
-
-async function confirmedAmount(reader: NodeReader, receipt: AttoTransaction, deadline: AbortSignal) {
-  const { block } = receipt;
-  if (block.network.name !== reader.settings.network || !await receipt.isValid()) return;
-  if (block instanceof AttoOpenBlock) return block.balance.toString();
-  if (!(block instanceof AttoReceiveBlock)) return;
-  const previous = await reader.transaction(block.previous.toString(), deadline);
-  if (!previous || previous.hash.toString() !== block.previous.toString() || previous.address.value !== receipt.address.value ||
-      previous.block.network.name !== reader.settings.network || BigInt(String(previous.height)) + 1n !== BigInt(String(receipt.height)) ||
-      !await previous.isValid()) return;
-  return String(BigInt(block.balance.toString()) - BigInt(previous.block.balance.toString()));
-}
-
 /** Only an observed native OPEN/RECEIVE can establish a historical credit. */
 export async function inspectMarketplaceAttoReceipt(input: ReceiptInput): Promise<Receipt> {
   const unknown: Receipt = { state: 'UNKNOWN' };
@@ -97,28 +64,10 @@ export async function inspectMarketplaceAttoReceipt(input: ReceiptInput): Promis
   const balanceAtomic = account?.balance.toString() ?? '0';
   unknown.balanceAtomic = balanceAtomic;
   try {
-    const send = await reader.transaction(sendHash, deadline);
-    if (!send || send.hash.toString() !== sendHash || !(send.block instanceof AttoSendBlock) ||
-        send.block.receiverAddress.value !== address || send.block.network.name !== reader.settings.network ||
-        send.block.amount.toString() !== amountAtomic || !await send.isValid()) return unknown;
-    if (account) {
-      const height = BigInt(String(account.height));
-      const saved = candidate ? await reader.transaction(candidate, deadline) : null;
-      const receipt = saved && saved.hash.toString() === candidate && linked(saved, input)
-        ? saved : await recentReceipt(reader, input, height, deadline);
-      if (receipt) {
-        const receiveHash = receipt.hash.toString();
-        const position = BigInt(String(receipt.height));
-        if (position > height || (position === height &&
-            (receiveHash !== account.lastTransactionHash.toString() || receipt.block.balance.toString() !== balanceAtomic)) ||
-            await confirmedAmount(reader, receipt, deadline) !== amountAtomic) return unknown;
-        return { state: 'CREDITED', receiveHash, balanceAtomic };
-      }
-    }
-    if (deadline.aborted) return unknown;
-    const pending = await reader.findPendingReceivable(address, sendHash, { requireReceiverMatch: true });
-    if (pending && pending.network.name === reader.settings.network && pending.address.value === send.address.value &&
-        pending.amount.toString() === amountAtomic) return { state: 'PENDING_RECEIPT', balanceAtomic };
+    const transfer = await readTransfer(reader, sendHash, deadline);
+    if (!transfer || transfer.receiverAddress !== address || transfer.amount.raw !== amountAtomic) return unknown;
+    const credit = await inspectCredit(reader, transfer, account, deadline, { journalHint: candidate });
+    return { ...credit, balanceAtomic };
   } catch { /* Missing native evidence leaves the independent account balance available. */ }
   return unknown;
 }

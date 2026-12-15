@@ -12,6 +12,9 @@ export function registerQueryCommands(context: CliContext): void {
   addressOptions(program.command('balances').description('Read balances and total for active wallet accounts by default'))
     .option('--all', 'Include every saved address, including inactive accounts').action(options => call('balances_get', options));
   program.command('transaction <hash>').description('Read a raw signed protocol transaction; use entry for action history').action(hash => call('transaction_get', { hash }));
+  program.command('receipt <send-hash>').description('Check receipt of a native SEND without receiving funds (last 100 recipient heights)')
+    .option('--receive-hash <hash>', 'Check this exact OPEN or RECEIVE instead of scanning recent history')
+    .action((sendHash, options) => call('receipt_get', { sendHash, ...options }));
   program.command('entry <hash>').description('Read an action entry with owner, sender/receiver or new representative, and transfer amount').action(hash => call('entry_get', { hash }));
   listOptions(program.command('history [event]').description('Read action entries by default; choose transaction for raw signed protocol records'))
     .option('--last <count>', 'Read the last N heights per selected account within the height range', number)

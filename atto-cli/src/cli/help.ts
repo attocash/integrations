@@ -10,6 +10,7 @@ export function configureHelp(program: Command, examples: Record<string, string>
     for (const argument of command.registeredArguments) {
       if (!argument.description) argument.description = {
         address: 'Atto address', destination: 'Recipient Atto address', amount: 'Exact amount (default unit: ATTO)',
+        'send-hash': '64-character hexadecimal hash of the SEND transaction',
         hash: '64-character transaction hash', id: 'Proposal ID', 'request-id': 'Saved payment request ID',
         'address-or-index': 'Atto address or existing saved wallet index',
         event: 'Event type', name: command.parent?.name() === 'labels' ? 'Personal name (1–128 characters after trimming)' : 'Shared operation name', operation: 'Shared operation name; inspect it with atto operations <name>',

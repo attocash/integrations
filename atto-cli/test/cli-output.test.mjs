@@ -249,3 +249,15 @@ test('Network and payment summaries retain addresses, exact amounts and hashes w
   assert.match(formatHumanResult({ items: [], timedOut: true }, 'receivables_list'), /Scan window ended; results may be incomplete/);
   assert.match(formatHumanResult({ results: [], timedOut: false, limitReached: true }, 'receive_all'), /Batch limit reached; more payments may remain/);
 });
+
+test('receipt output distinguishes an inconclusive lookup from a confirmed credit', () => {
+  const unknown = formatHumanResult({ state: 'UNKNOWN', sendHash: 'A'.repeat(64) }, 'receipt_get');
+  assert.match(unknown, /UNKNOWN/);
+  assert.match(unknown, /Inconclusive/);
+  const known = formatHumanResult({ state: 'CREDITED', sendHash: 'A'.repeat(64), receiveHash: 'B'.repeat(64),
+    amount: { raw: '10', atto: '0.00000001' } }, 'receipt_get');
+  assert.match(known, /CREDITED/);
+  assert.match(known, /B{64}/);
+  assert.match(known, /0\.00000001/);
+  assert.doesNotMatch(known, /Inconclusive/);
+});

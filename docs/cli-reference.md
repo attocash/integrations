@@ -67,6 +67,7 @@ atto receive-all --index 0
 atto representative change <atto-address> --index 0
 atto representative weight <atto-address>
 atto transaction <hash>
+atto receipt <send-hash> [--receive-hash <hash>]
 atto entry <hash>
 atto history transaction --addresses <atto-address> --from-height 1 --limit 50
 atto history --index 0
@@ -76,6 +77,20 @@ atto watch account --addresses <atto-address>
 atto watch receivable --addresses <atto-address> --min-amount-raw 1
 atto watch transaction --network-wide
 ```
+
+Use `atto receipt <send-hash>` when a payer gives you a transaction hash.
+The command checks a native SEND on the configured network without signing
+or receiving funds. You can check an external account. For a verified SEND,
+the result includes both addresses and the exact amount.
+
+- `CREDITED` identifies the matching OPEN or RECEIVE by `receiveHash`.
+- `PENDING_RECEIPT` means the node still lists the matching receivable.
+- `UNKNOWN` means the evidence is incomplete. Do not send again on that basis.
+
+The default check searches up to the latest 100 recipient heights. To verify
+an older credit, pass `--receive-hash <hash>` with its OPEN or RECEIVE hash.
+This checks the exact pair instead of scanning history or pending payments.
+A different transfer for the same amount cannot establish a match.
 
 `--last N` selects the last N heights in each account's requested range.
 For example, an account at height 54 returns heights 52, 53 and 54 with

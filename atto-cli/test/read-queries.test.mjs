@@ -5,7 +5,8 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { AttoAlgorithm, AttoPublicKey } from '@attocash/commons-core';
+import { receiptFixture } from '../../test/support/receipt-fixture.mjs';
+import { AttoAccount, AttoAlgorithm, AttoPublicKey, AttoSignature, AttoTransaction } from '@attocash/commons-core';
 import { AttoApplication } from '../dist/application/app.js';
 
 const keys = Array.from({ length: 7 }, (_, index) => (index + 17).toString(16).repeat(32));
@@ -159,5 +160,82 @@ test('entry lookup and default history expose action subjects without raw transa
   assert.deepEqual(page.items[1].amount, { raw: '1250000000', atto: '1.25' });
   assert.equal(page.nextCursor, undefined);
   assert.ok(requests.every(path => !path.startsWith('/transactions')));
+  assert.equal(f.secretReads(), 0);
+});
+
+test('receipt_get ties a public credit to one exact SEND without a wallet or journal', async t => {
+  // Given two OPENs with equal amounts, a later spend, and a RECEIVE on the other history.
+  const { sender, address, key, timestamp, send, sendHash, open, other, later, receive, pending } = await receiptFixture();
+  let history = [open];
+  let height = 1;
+  let receivables = [];
+  let source = send;
+  const requests = [];
+  const f = await fixture(t, (req, res) => {
+    requests.push(req);
+    const path = new URL(req.url, 'http://localhost').pathname;
+    const head = history.at(-1);
+    if (path === '/transactions/' + sendHash) return res.end(source.toJson());
+    if (path === '/transactions/' + other.hash) return res.end(other.toJson());
+    if (path === '/transactions/' + open.hash) return res.end(open.toJson());
+    if (path === '/accounts/' + key && head) {
+      return res.end(AttoAccount.fromJson(JSON.stringify({ network: 'LOCAL', version: 0, algorithm: 'V1',
+        publicKey: key, height, balance: head.block.balance.toString(), lastTransactionHash: head.hash.toString(),
+        lastTransactionTimestamp: timestamp + 1, representativeAlgorithm: 'V1', representativePublicKey: sender.publicKey.toString(),
+      })).toJson());
+    }
+    res.setHeader('content-type', 'application/x-ndjson');
+    const stream = items => res.end(items.map(item => item.toJson() + '\n').join(''));
+    if (path === '/accounts/' + key + '/transactions/stream') return stream(history);
+    if (path === '/accounts/' + key + '/receivables/stream') return stream(receivables);
+    res.writeHead(404).end();
+  });
+  const check = async (args = {}) => {
+    const { globalDirectory, addressLabels, ...receipt } = await f.app.call('receipt_get', {
+      sendHash: sendHash.toLowerCase(), ...args,
+    });
+    return receipt;
+  };
+  const credited = hash => ({ state: 'CREDITED', sendHash, receiveHash: hash.toString(),
+    senderAddress: sender.address.value, receiverAddress: address, amount: { raw: '10', atto: '0.00000001' } });
+
+  // When the hash is malformed, reject before contacting the node.
+  for (const bad of [{ sendHash: 'invalid' }, { receiveHash: '123' }, { index: 0 }]) {
+    await assert.rejects(check(bad), { code: 'INVALID_INPUT' });
+  }
+  assert.equal(requests.length, 0);
+  assert.deepEqual(await check(), credited(open.hash));
+  history = [open, later];
+  height = 2;
+  assert.deepEqual(await check(), credited(open.hash));
+  history = [other, receive];
+  assert.deepEqual(await check(), credited(receive.hash));
+
+  // Then an equal transfer, an invalid signature, or an incomplete history cannot prove receipt.
+  history = [other];
+  height = 1;
+  assert.equal((await check()).state, 'UNKNOWN');
+  source = new AttoTransaction(send.block, new AttoSignature(new Int8Array(64)), send.work);
+  assert.deepEqual(await check(), { state: 'UNKNOWN', sendHash });
+  source = send;
+  assert.deepEqual(await check({ sendHash: open.hash.toString() }), { state: 'UNKNOWN', sendHash: open.hash.toString() });
+  history = [];
+  assert.equal((await check()).state, 'UNKNOWN');
+  receivables = [pending];
+  assert.equal((await check()).state, 'PENDING_RECEIPT');
+
+  // A bounded scan cannot reach an old OPEN. An explicit matching hash can.
+  receivables = [];
+  history = [open, later]; // Include an out-of-range record.
+  height = 150;
+  assert.equal((await check()).state, 'UNKNOWN');
+  const range = requests.findLast(req => req.url.includes('/transactions/stream'));
+  const search = new URL(range.url, 'http://localhost').searchParams;
+  assert.equal(search.get('fromHeight'), '51');
+  assert.equal(search.get('toHeight'), '150');
+  requests.length = 0;
+  assert.deepEqual(await check({ receiveHash: open.hash.toString().toLowerCase() }), credited(open.hash));
+  assert.equal((await check({ receiveHash: other.hash.toString() })).state, 'UNKNOWN');
+  assert.ok(requests.every(req => req.method === 'GET' && !req.url.includes('/stream')));
   assert.equal(f.secretReads(), 0);
 });

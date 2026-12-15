@@ -117,6 +117,8 @@ test('Missing, invalid, and excess inputs show the affected command help safely'
   // Given incomplete arguments and invalid values for parser-owned number and boolean options.
   const f = await fixture(t);
   const cases = [
+    { args: ['receipt'], usage: /^Usage: atto receipt\b/m, error: /missing|required/i },
+    { args: ['receipt', 'B'.repeat(64), '--receive-hash'], usage: /^Usage: atto receipt\b/m, error: /missing|required/i },
     { args: ['transaction'], usage: /^Usage: atto transaction\b/m, error: /missing|required/i },
     { args: ['send', 'atto_test', '1', '--request-id'], usage: /^Usage: atto send\b/m, error: /missing|required/i },
     { args: ['limits', 'approve'], usage: /^Usage: atto limits approve\b/m, error: /missing|required/i },
@@ -209,7 +211,7 @@ test('Every command has a description and an example, and removed commands have 
   }
   // When help is requested at each level, it must remain free of wallet side effects.
   await inspect([]);
-  assert.ok(leaves >= 38, `Only discovered ${leaves} commands`);
+  assert.ok(leaves >= 39, `Only discovered ${leaves} commands`);
   for (const command of [['price'], ['weight'], ['limits', 'get'], ['representative', 'atto_test']]) {
     const result = await f.run(command);
     assert.equal(result.code, 1);

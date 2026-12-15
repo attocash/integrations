@@ -147,7 +147,7 @@ for storage, backup, and reset details.
 | --- | --- |
 | Public wallet settings | `wallet_status`, `wallet_configure` |
 | Derived addresses | `address_add`, `address_derive`, `address_list`, `address_activate`, `address_deactivate` |
-| Network reads | `account_get`, `balances_get`, `transaction_get`, `entry_get`, `representative_weight` |
+| Network reads | `account_get`, `balances_get`, `transaction_get`, `receipt_get`, `entry_get`, `representative_weight` |
 | Bounded lists | `history_list`, `receivables_list` |
 | Address labels | `labels_set`, `labels_remove`, `labels_get`, `labels_list` |
 | Payments | `send`, `receive`, `receive_all` |
@@ -320,6 +320,15 @@ a `subjectRole`: `receiver` for `SEND`, `sender` for `OPEN`/`RECEIVE`, or
 Use `event: "transaction"` or `transaction_get` when you need raw signed
 protocol records, such as a receive block's `sendHash`, signatures, or work.
 Action entries do not supply that send/receive hash linkage.
+
+Call `receipt_get` with `sendHash` to check a native payment without
+receiving it. A verified SEND supplies `senderAddress`, `receiverAddress`,
+`amount.raw` and `amount.atto`. The tool checks the latest 100 recipient
+heights for a linked OPEN or RECEIVE, then looks for a matching pending
+receivable. Pass `receiveHash` to check one specific pair instead, including
+an older credit. `state` is `CREDITED` with a matching `receiveHash`,
+`PENDING_RECEIPT` with positive pending evidence, or `UNKNOWN`. Treat
+`UNKNOWN` as inconclusive. Never repeat a payment based on a missing result.
 
 Supply multiple `addresses` together for history queries instead of reading
 each account separately. Results follow input address order and ascending

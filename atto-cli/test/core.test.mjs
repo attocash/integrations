@@ -32,7 +32,7 @@ test('public session owns its lifecycle and exposes no recovery or storage acces
   assert.deepEqual(Object.keys(session).sort(), ['call', 'close', 'start']);
   for (const name of ['createWallet', 'backupMnemonic', 'store', 'ledger', 'secrets']) assert.equal(name in session, false);
   assert.equal(status.initialized, false);
-  assert.equal(operations.length, 38);
+  assert.equal(operations.length, 39);
   for (const name of ['receive', 'receive_all']) {
     assert.equal(operations.find(operation => operation.name === name).requiresWriteApproval, true);
   }

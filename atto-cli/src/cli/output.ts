@@ -185,6 +185,10 @@ function formatUnlabeledHumanResult(result: unknown, operation?: string): string
       if (!record(result.account)) return 'Account is not open on the network. Receiving funds opens an account.\n';
       return fields({ ...transactionSummary(result.account), lastTransactionHash: result.account.lastTransactionHash }).join('\n') + '\n';
     }
+    if (operation === 'receipt_get') {
+      return fields(result).join('\n') + '\n' + (result.state === 'UNKNOWN'
+        ? 'Inconclusive. Check the SEND and recipient history before considering another payment.\n' : '');
+    }
     if (['transaction_get', 'entry_get'].includes(operation ?? '')) {
       const value = result.transaction ?? result.entry;
       return record(value) ? fields(transactionSummary(value)).join('\n') + '\n' : 'No matching network record found.\n';

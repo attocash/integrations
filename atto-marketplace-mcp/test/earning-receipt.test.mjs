@@ -4,9 +4,10 @@ import { linkSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import test from 'node:test';
-import { AttoAccount, AttoBlock, AttoPrivateKey, AttoReceivable, AttoSignature, AttoTransaction, AttoWork } from '@attocash/commons-core';
+import { AttoAccount, AttoSignature, AttoTransaction } from '@attocash/commons-core';
 import { addressFromPublicKey, NanoStateBlock, publicKey, upperHex, ZERO_HASH } from '@attocash/atto-marketplace-nano-adapter';
 import { StateStore } from '../../atto-cli/dist/storage/state.js';
+import { receiptFixture } from '../../test/support/receipt-fixture.mjs';
 import { tmpdir } from '../../test/support/temporary-directory.mjs';
 import { inspectEarningReceipt } from '../dist/earning-receipt.js';
 
@@ -18,32 +19,7 @@ function temporaryWallet(t) {
 
 test('ATTO uses confirmed OPEN and RECEIVE history without wallet credentials or a local receipt journal', async t => {
   const directory = temporaryWallet(t);
-  const sender = await new AttoPrivateKey(new Int8Array(32).fill(7)).toSigner();
-  const receiver = await new AttoPrivateKey(new Int8Array(32).fill(8)).toSigner();
-  const address = receiver.address.value;
-  const key = receiver.publicKey.toString();
-  const timestamp = 1704616009211;
-  // Fixed synthetic keys and precomputed LOCAL work.
-  async function signed(signer, fields, work) {
-    const block = AttoBlock.fromJson(JSON.stringify({ network: 'LOCAL', version: 0, algorithm: 'V1',
-      publicKey: signer.publicKey.toString(), timestamp, ...fields }));
-    const tx = new AttoTransaction(block, await signer.signBlock(block), AttoWork.Companion.parse(work));
-    assert.equal(await tx.isValid(), true);
-    return tx;
-  }
-  const send = await signed(sender, { type: 'SEND', height: 2, balance: 90, previous: '11'.repeat(32),
-    receiverAlgorithm: 'V1', receiverPublicKey: key, amount: 10 }, '914C000000000000');
-  const sendHash = send.hash.toString();
-  const opening = { type: 'OPEN', balance: 10, sendHashAlgorithm: 'V1', sendHash,
-    representativeAlgorithm: 'V1', representativePublicKey: sender.publicKey.toString() };
-  const open = await signed(receiver, opening, '250B000000000000');
-  const other = await signed(receiver, { ...opening, sendHash: '33'.repeat(32) }, '250B000000000000');
-  const later = await signed(receiver, { type: 'SEND', height: 2, previous: open.hash.toString(), balance: 3,
-    timestamp: timestamp + 1, receiverAlgorithm: 'V1', receiverPublicKey: sender.publicKey.toString(), amount: 7 }, '6069000000000000');
-  const receive = await signed(receiver, { type: 'RECEIVE', height: 2, balance: 20, timestamp: timestamp + 1,
-    previous: other.hash.toString(), sendHashAlgorithm: 'V1', sendHash }, '4D56000000000000');
-  const pending = new AttoReceivable(send.block.network, send.hash, send.block.version, send.block.algorithm,
-    send.block.publicKey, send.block.timestamp, send.block.receiverAlgorithm, send.block.receiverPublicKey, send.block.amount);
+  const { sender, address, key, timestamp, send, sendHash, open, other, later, receive, pending } = await receiptFixture();
   let history = [open];
   let receivables = [];
   let previous = other;

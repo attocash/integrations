@@ -13,6 +13,7 @@ import { MarketplaceConnectionClient } from '../marketplace/connection.js';
 import { requireMarketplaceLoginAuthorization } from '../marketplace/login-authorization.js';
 import { createMarketplaceProofApprovalResponse, validateMarketplaceUserProofApproval } from '../marketplace/proof-approval.js';
 import { resolveNodeBatchSize } from '../network/batching.js';
+import { readReceipt } from '../network/receipt.js';
 import { NodeReader, publicModel } from '../network/reader.js';
 import type { SendRetry } from '../network/retry.js';
 import { MarketData } from '../pricing/market.js';
@@ -404,6 +405,7 @@ export class AttoApplication {
         }), total: amountOutput(raw) };
       }
       case 'transaction_get': return { transaction: publicModel(await this.reader().transaction(args.hash as string)) };
+      case 'receipt_get': return readReceipt(this.reader(), args.sendHash as string, args.receiveHash as string | undefined);
       case 'entry_get': return { entry: publicModel(await this.reader().entry(args.hash as string)) };
       case 'representative_weight': return this.reader().voterWeight(args.address as string);
       case 'history_list': {
