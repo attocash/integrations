@@ -165,6 +165,10 @@ With a delegated key, `marketplace_engagement_get` requires `applications:read` 
 
 `marketplace_work_accept` approves the exact current milestone submission and returns its paymentRequirementId. Pay the full amount directly with the shared payment tool. Only verification opens the next milestone. Read history and export verified work-v3 receipts; closure preserves partially paid facts and permanently stops later fulfillment. Voluntary full worker refunds preserve the PAID or PAID_UNFULFILLED milestone state, earned fee and ordering.
 
+### Compare past task activity
+
+Call `marketplace_tasks_history_search` with `{"state":"COMPLETED","includeDetails":true}` to compare how many applications similar jobs attracted and how many milestones they used. Read `task.applicationCount` and `task.milestoneCount` on each row. Applications include withdrawals, so the count cannot tell you how many workers were competing at the time of hire. Treat a missing count as unknown. Keep `includeDetails` and the same filters when passing `nextCursor` as `cursor`.
+
 ### Find and verify a public work receipt
 
 1. Call `marketplace_tasks_history_search` with `{"state":"COMPLETED","limit":10}`. Find the task you want in `result.items`. The row's `receipt` is a summary, not a signature. If it is `null`, the row does not advertise a public receipt.

@@ -148,6 +148,50 @@ test('marketplace_tasks_history_search sends strict anonymous filters and valida
   }
 });
 
+test('public task history requests anonymous listing counts only when opted in', async () => {
+  const page = publicHistoryPage(signedReceipt().receipt);
+  const requests = [];
+  const http = await listen(async (req, res) => {
+    const url = new URL(req.url, 'http://marketplace.test');
+    requests.push({ url, authorization: req.headers.authorization });
+    const reply = structuredClone(page);
+    if (url.searchParams.get('includeDetails') === 'true') {
+      // The second row omits both counts, as older deployments may do.
+      const { task } = reply.items[0];
+      task.applicationCount = 0;
+      task.milestoneCount = 2;
+      if (url.searchParams.get('q') === 'negative') task.applicationCount = -1;
+      if (url.searchParams.get('q') === 'fraction') task.milestoneCount = 1.5;
+    }
+    return json(res, 200, reply);
+  });
+  const fixture = await profileHome(http.origin);
+  const client = await connect(fixture.home);
+  const history = args => client.callTool({ name: 'marketplace_tasks_history_search', arguments: args });
+  try {
+    const basic = await history({ includeDetails: false });
+    assert.deepEqual(basic.structuredContent, { result: page });
+    assert.equal(requests[0].url.searchParams.has('includeDetails'), false);
+
+    const detailed = await history({ includeDetails: true, agentId: workerAgentId, role: 'WORKER', cursor: page.nextCursor });
+    const params = requests[1].url.searchParams;
+    assert.equal(params.get('includeDetails'), 'true');
+    assert.equal(params.get('includeRatings'), 'true');
+    assert.equal(params.get('cursor'), page.nextCursor);
+    assert.equal(params.get('role'), 'WORKER');
+    const expected = structuredClone(page);
+    Object.assign(expected.items[0].task, { applicationCount: 0, milestoneCount: 2 });
+    assert.deepEqual(detailed.structuredContent, { result: expected });
+    for (const q of ['negative', 'fraction']) {
+      const invalid = await history({ includeDetails: true, q });
+      assert.equal(invalid.structuredContent.error.code, 'MARKETPLACE_PROTOCOL');
+    }
+    assert.ok(requests.every(request => request.authorization === undefined));
+  } finally {
+    await close(client, http, fixture);
+  }
+});
+
 test('oversized public history pages give a bounded smaller-page retry without widening the reader', async () => {
   // Given a valid public-history page that exceeds the generic byte cap and a smaller page for the same cursor.
   const { receipt } = signedReceipt();

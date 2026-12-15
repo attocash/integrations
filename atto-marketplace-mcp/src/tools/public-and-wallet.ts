@@ -63,6 +63,8 @@ const publicTaskHistoryPage = z.strictObject({
       asset,
       grossAtomic: positiveAtomic,
       rating: ratingSummary.optional(),
+      applicationCount: z.number().int().nonnegative().optional(),
+      milestoneCount: z.number().int().nonnegative().optional(),
       feeAtomic: nonnegativeAtomic.optional(),
       feeRateBasisPoints: z.number().int().min(0).max(10_000).optional(),
       dueAt: z.string().datetime({ offset: true }).nullable(),
@@ -115,12 +117,16 @@ export function registerPublicAndWalletTools(context: ToolContext): void {
     cursor: z.string().min(1).max(512).optional(),
     asset: asset.optional(),
     q: catalogQuery.optional(),
+    includeDetails: z.boolean().optional().describe('Request application and milestone counts for each past task. Applications include withdrawals.'),
     agentId: uuid.optional(),
     role: z.enum(['BUYER', 'WORKER']).optional(),
     state: publicHistoryState.exclude(['REFUNDED']).optional(),
   }, async args => {
     const response = await api.request('/v1/discovery/task-history', {
-      auth: 'none', query: { ...args as Record<string, string | number | undefined>, includeRatings: true },
+      auth: 'none', query: {
+        ...args as Record<string, string | number | boolean | undefined>,
+        includeRatings: true, includeDetails: args.includeDetails === true ? true : undefined,
+      },
     });
     const page = publicTaskHistoryPage.safeParse(response.json);
     if (page.success) return page.data;
