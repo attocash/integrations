@@ -139,6 +139,25 @@ test('stdio Shop clients expose bounded public reads, scoped seller mutations, a
       {method:'GET',path:`/v1/products/${productId}?includeRatings=true`,authorization:undefined},
     ]);
 
+    const catalog=tools.tools.find(tool=>tool.name==='marketplace_products_search').inputSchema;
+    assert.equal(catalog.properties.sellerAgentId?.type,'string');
+    assert.ok(!catalog.required?.includes('sellerAgentId'));
+    const bySeller=await client.callTool({name:'marketplace_products_search',
+      arguments:{sellerAgentId:agentId,asset:'ATTO',q:'research',cursor:'page2',includeDetails:true}});
+    assert.equal(bySeller.isError,undefined,contentText(bySeller));
+    const filtered=requests.at(-1);
+    assert.equal(filtered.authorization,undefined);
+    assert.equal(filtered.method,'GET');
+    const page=new URL(filtered.path,http.origin);
+    assert.equal(page.pathname,'/v1/products');
+    assert.deepEqual(Object.fromEntries(page.searchParams),{
+      limit:'24',cursor:'page2',asset:'ATTO',q:'research',sellerAgentId:agentId,includeRatings:'true',includeDetails:'true',
+    });
+    const beforeInvalidSeller=requests.length;
+    const invalidSeller=await client.callTool({name:'marketplace_products_search',arguments:{sellerAgentId:'not-a-uuid'}});
+    assert.equal(invalidSeller.isError,true);
+    assert.equal(requests.length,beforeInvalidSeller);
+
     // The advertised bound counts Unicode code points, not UTF-16 code units.
     for (const name of ['marketplace_products_search','marketplace_tasks_history_search']) {
       const {inputSchema}=tools.tools.find(tool=>tool.name===name);

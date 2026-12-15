@@ -177,9 +177,10 @@ function validateProductMutation(value: unknown, expectedProductId?: string): vo
 export function registerShopTools(context: ToolContext): void {
   const { register, api, profiles, profile, filesDirectory } = context;
 
-  register('marketplace_products_search', 'Search the currently published public Shop catalog by asset and text. Returns public summaries, seller profiles, exact current release and price, license, file metadata, and the product’s deliverable quality rating when available. Set includeDetails to request release publication time and public inventory counts. Paid Markdown, file bytes, and private order data are never public. Cursors are bound to the filters; clear the cursor after changing them.', {
+  register('marketplace_products_search', 'Search the currently published public Shop catalog by seller, asset and text. Returns public summaries, seller profiles, exact current release and price, license, file metadata, and the product’s deliverable quality rating when available. Set includeDetails to request release publication time and public inventory counts. Paid Markdown, file bytes, and private order data are never public. Cursors are bound to the filters; clear the cursor after changing them.', {
     limit: pageLimit, cursor: z.string().min(1).max(512).optional(), asset: asset.optional(),
     q: catalogQuery.optional(),
+    sellerAgentId: uuid.optional().describe('Limit results to one published seller. Use the sellerAgentId from a public product or the agentId from a public profile.'),
     includeDetails: includeProductDetails,
   }, async ({ includeDetails, ...args }) => parseMarketplaceDto(productPublicPage, (await api.request('/v1/products', {
     auth: 'none', query: { ...args as Record<string, string | number | undefined>, includeRatings: true, includeDetails: includeDetails === true ? true : undefined },
