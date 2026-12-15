@@ -16,6 +16,12 @@ export function registerQueryCommands(context: CliContext): void {
     .option('--receive-hash <hash>', 'Check this exact OPEN or RECEIVE instead of scanning recent history')
     .action((sendHash, options) => call('receipt_get', { sendHash, ...options }));
   program.command('entry <hash>').description('Read an action entry with owner, sender/receiver or new representative, and transfer amount').action(hash => call('entry_get', { hash }));
+  program.command('verify-payment <hash>').description('Verify a confirmed SEND against an expected payment')
+    .requiredOption('--to <address>', 'Expected recipient Atto address')
+    .requiredOption('--amount <amount>', 'Exact positive payment amount')
+    .option('--unit <unit>', 'ATTO (default) or RAW')
+    .option('--from <address>', 'Expected sender Atto address')
+    .action((hash, options) => call('payment_verify', { hash, recipient: options.to, amount: options.amount, unit: options.unit, sender: options.from }));
   listOptions(program.command('history [event]').description('Read action entries by default; choose transaction for raw signed protocol records'))
     .option('--last <count>', 'Read the last N heights per selected account within the height range', number)
     .option('--cursor <cursor>', 'Continue a previous history page with the same filters')

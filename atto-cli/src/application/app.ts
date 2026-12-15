@@ -32,7 +32,7 @@ import { WalletLifecycle } from '../wallet/lifecycle.js';
 import { WalletReceiver } from '../wallet/receive.js';
 import { receiveIndexes } from '../wallet/receive-grants.js';
 import { derivedSigner, signingWallet } from '../wallet/signing.js';
-import type { AccountPool, ListRequest, ReceiveRequest, SendRequest, SpendingPolicy, StreamFilter, WalletAddress, WalletIdentity, WalletSettings } from '../wallet/types.js';
+import type { AccountPool, ListRequest, ReceiveRequest, SendRequest, SpendingPolicy, StreamFilter, VerifyPaymentRequest, WalletAddress, WalletIdentity, WalletSettings } from '../wallet/types.js';
 import { WalletWork, type WorkExecution } from '../wallet/work.js';
 import { WatchManager } from '../watches/manager.js';
 import { findOperation, parseOperation } from './operations.js';
@@ -407,6 +407,7 @@ export class AttoApplication {
       case 'transaction_get': return { transaction: publicModel(await this.reader().transaction(args.hash as string)) };
       case 'receipt_get': return readReceipt(this.reader(), args.sendHash as string, args.receiveHash as string | undefined);
       case 'entry_get': return { entry: publicModel(await this.reader().entry(args.hash as string)) };
+      case 'payment_verify': return this.reader().verifyPayment(args as unknown as VerifyPaymentRequest);
       case 'representative_weight': return this.reader().voterWeight(args.address as string);
       case 'history_list': {
         const addresses = this.selectedAddresses(args);

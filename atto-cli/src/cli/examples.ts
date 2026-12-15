@@ -13,6 +13,7 @@ export const cliExamples: Record<string, string> = {
   'atto account': 'atto account --index 0', 'atto balances': 'atto balances\n  atto balances --all',
   'atto transaction': 'atto transaction <hash>', 'atto entry': 'atto entry <hash>',
   'atto receipt': 'atto receipt <send-hash>\n  atto receipt <send-hash> --receive-hash <hash>',
+  'atto verify-payment': 'atto verify-payment <send-hash> --to <recipient> --amount 1.000000001',
   'atto history': 'atto history --index 0 --last 10\n  atto history transaction --addresses <address>',
   'atto receivables': 'atto receivables --index 1',
   'atto labels': 'atto labels set 1 "Savings"\n  atto labels list --all',

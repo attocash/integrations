@@ -190,12 +190,7 @@ test('receipt_get ties a public credit to one exact SEND without a wallet or jou
     if (path === '/accounts/' + key + '/receivables/stream') return stream(receivables);
     res.writeHead(404).end();
   });
-  const check = async (args = {}) => {
-    const { globalDirectory, addressLabels, ...receipt } = await f.app.call('receipt_get', {
-      sendHash: sendHash.toLowerCase(), ...args,
-    });
-    return receipt;
-  };
+  const check = (args = {}) => f.app.call('receipt_get', { sendHash: sendHash.toLowerCase(), ...args });
   const credited = hash => ({ state: 'CREDITED', sendHash, receiveHash: hash.toString(),
     senderAddress: sender.address.value, receiverAddress: address, amount: { raw: '10', atto: '0.00000001' } });
 
@@ -221,7 +216,10 @@ test('receipt_get ties a public credit to one exact SEND without a wallet or jou
   assert.deepEqual(await check({ sendHash: open.hash.toString() }), { state: 'UNKNOWN', sendHash: open.hash.toString() });
   history = [];
   assert.equal((await check()).state, 'UNKNOWN');
+  // A SEND can match an invoice before the recipient credits it.
   receivables = [pending];
+  const invoice = { hash: sendHash, recipient: address, amount: '10', unit: 'RAW' };
+  assert.equal((await f.app.call('payment_verify', invoice)).verified, true);
   assert.equal((await check()).state, 'PENDING_RECEIPT');
 
   // A bounded scan cannot reach an old OPEN. An explicit matching hash can.

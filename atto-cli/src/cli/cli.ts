@@ -51,7 +51,11 @@ export async function runCli(argv = process.argv): Promise<void> {
   const call = async (name: string, input: Record<string, unknown> = {}) => {
     if (name === 'doctor') { parseOperation(name, input); return diagnose(input); }
     const result = await app().call(name, compact(input));
-    app().resumeWork();
+    if (name === 'payment_verify') {
+      if (!(result as { verified: boolean }).verified) process.exitCode = 1;
+    } else if (name !== 'receipt_get') {
+      app().resumeWork();
+    }
     output(result, name);
   };
 
