@@ -1,5 +1,7 @@
 # @attocash/mcp
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-attocash-integrations-939a525a/badge.svg)](https://www.tensorblock.co/mcp/servers/github-attocash-integrations-939a525a)
+
 **Give your AI assistant an Atto wallet with locally approved spending limits.**
 
 **Beta** · [npm](https://www.npmjs.com/package/@attocash/mcp) ·
