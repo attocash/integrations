@@ -6,6 +6,7 @@ import { NanoRpcClient, DEV_GENESIS_ACCOUNT, DEV_GENESIS_HASH, MAIN_GENESIS_ACCO
 import { canonical, defaultDataDirectory, exactKeys, loadConfiguration, positiveRaw, sha256, text, withPrivateKey, type NanoWalletConfiguration } from './configuration.js';
 import { signControllerProof, validateControllerProof, verifyNanoMessage, type ControllerProofRequest } from './controller.js';
 import { NanoJournal, type JournalRecord } from './journal.js';
+import { nanoReceiveAllowed, withNanoReceivePermission } from './receive-grant.js';
 import { fail } from './errors.js';
 import { checkRelayCandidateTerms, verifyRelayHeader, walletRelayTerms } from './relay.js';
 export type NanoRpc = Pick<NanoRpcClient, 'requirePinnedNetwork' | 'accountSnapshot' | 'accountSnapshotOrNotFound' | 'blockInfo' | 'generateWork' | 'generateOpenWork' | 'process' | 'processDevOpen' | 'receivable' | 'receivableExists' | 'verifyFrontierState' | 'validSourceBlock' | 'validConfirmedBlock' | 'requireLoopbackDevelopmentEndpoint'>;
@@ -94,6 +95,23 @@ export interface NanoOperationResult {
     amountAtomic?: string;
     index?: number;
 }
+async function readNanoAccount(config: NanoWalletConfiguration, rpc: NanoRpc, operation: 'balance.get' | 'receivable.list',
+    args: Record<string, unknown>): Promise<Record<string, unknown>> {
+    exactKeys(args, operation === 'receivable.list' && args.limit !== undefined ? ['network','limit'] : ['network']);
+    if (args.network !== config.network) fail('NETWORK_MISMATCH');
+    const identity = { address: config.sourceAddress, index: config.derivationIndex, network: config.network };
+    if (operation === 'receivable.list') {
+        const limit = args.limit ?? 50;
+        if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 100) fail('INVALID_REQUEST');
+        await rpc.requirePinnedNetwork();
+        const incoming = await rpc.receivable(identity.address, limit);
+        return {...identity, receivables:incoming.map(row => ({hash:row.hash, amountAtomic:row.amount.toString(), source:row.source}))};
+    }
+    await rpc.requirePinnedNetwork();
+    const snapshot = await rpc.accountSnapshotOrNotFound(identity.address);
+    return {...identity, balanceAtomic:snapshot?.confirmedBalance.toString() ?? '0', pending:!!snapshot && snapshot.frontier !== snapshot.confirmedFrontier};
+}
+
 const active = new Set<string>();
 export class NanoWallet {
     configuration: NanoWalletConfiguration;
@@ -137,7 +155,7 @@ export class NanoWallet {
     }
     private requireReceiveAuthority(): void {
         this.refreshPolicy();
-        if (!this.configuration.grants.externalTransfers)
+        if (!nanoReceiveAllowed(this.dataDir, this.configuration))
             fail('PERMISSION_DENIED');
     }
     private async locked<T>(action: () => Promise<T>): Promise<T> {
@@ -166,21 +184,9 @@ export class NanoWallet {
             case 'identity.list':
                 exactKeys(args, []);
                 return { identities: [await this.identity()] };
-            case 'receivable.list': {
-                this.requireNetwork(args,args.limit===undefined?['network']:['network','limit']);
-                const limit=args.limit??50;
-                if(typeof limit!=='number'||!Number.isInteger(limit)||limit<1||limit>100)fail('INVALID_REQUEST');
-                const identity=await this.identity();await this.rpc.requirePinnedNetwork();
-                const incoming=await this.rpc.receivable(identity.address,limit);
-                return {...identity,receivables:incoming.map(row=>({hash:row.hash,amountAtomic:row.amount.toString(),source:row.source}))};
-            }
-            case 'balance.get': {
-                this.requireNetwork(args, ['network']);
-                const identity = await this.identity();
-                await this.rpc.requirePinnedNetwork();
-                const snapshot = await this.rpc.accountSnapshotOrNotFound(identity.address);
-                return { ...identity, balanceAtomic: snapshot?.confirmedBalance.toString() ?? '0', pending: !snapshot ? false : snapshot.frontier !== snapshot.confirmedFrontier };
-            }
+            case 'receivable.list':
+            case 'balance.get':
+                return readNanoAccount(this.configuration, this.rpc, operation, args);
             case 'message.sign': {
                 const request = args as unknown as ControllerProofRequest;
                 // Validate all structured fields before contacting the node or reading the secret.
@@ -402,7 +408,7 @@ export class NanoWallet {
             const block = this.savedBlock(prior);
             if (devOnly && block.previous !== ZERO_HASH)
                 fail('SOURCE_OPEN_CONFLICT');
-            const result = await this.publishNative(prior, true);
+            const result = await this.publishNative(prior, true, devOnly);
             return { ...result, amountAtomic: parseJsonObject(prior.requestJson).amountAtomic, replayed: true };
         }
         if (!devOnly) this.requireReceiveAuthority();
@@ -415,11 +421,11 @@ export class NanoWallet {
         await this.reconcileDurableLane(id);
         const reservation = this.journal.begin({ id, kind: 'receive', digest: sha256(canonical(terms)), requestJson: canonical(terms), uniqueId: id, source: this.configuration.sourceAddress, network: this.configuration.network, amount: '0', destination: hash }, this.now(), this.rollingLimit());
         if (reservation.state !== 'PREPARING') {
-            const result = await this.publishNative(reservation, true);
+            const result = await this.publishNative(reservation, true, devOnly);
             return { ...result, amountAtomic: String(amount), replayed: true };
         }
         const record = await this.prepareCandidate(reservation, amount, {kind: 'receive', hash, devOnly});
-        return { ...await this.publishNative(record, false), amountAtomic: String(amount), replayed: false };
+        return { ...await this.publishNative(record, false, devOnly), amountAtomic: String(amount), replayed: false };
     }
     private async prepareCandidate(
         reservation: JournalRecord,
@@ -481,14 +487,19 @@ export class NanoWallet {
         const root = account.frontier === ZERO_HASH ? upperHex(addressPublicKey(this.configuration.sourceAddress)) : account.frontier;
         const work = await this.rpc.generateOpenWork(root);
         const block = await withPrivateKey(this.configuration, key => {
-            if (!devOnly) this.requireReceiveAuthority();
-            return NanoStateBlock.signed(key, account.frontier, account.representative, account.balance + amount, hash, work);
+            const sign = () => NanoStateBlock.signed(key, account.frontier, account.representative, account.balance + amount, hash, work);
+            if (devOnly) return sign();
+            this.refreshPolicy();
+            return withNanoReceivePermission(this.dataDir, this.configuration, allowed => {
+                if (!allowed) fail('PERMISSION_DENIED');
+                return sign();
+            });
         });
         if (!validWork(this.configuration.network, 0, true, root, work))
             fail('RPC_UNAVAILABLE');
         return {account, block};
     }
-    private async publishNative(record: JournalRecord, replayed: boolean): Promise<Record<string, unknown>> {
+    private async publishNative(record: JournalRecord, replayed: boolean, devOnly = false): Promise<Record<string, unknown>> {
         const block = this.savedBlock(record);
         if (['CONFIRMED', 'COMPETING'].includes(record.state))
             return { ...this.result(record), replayed };
@@ -496,15 +507,27 @@ export class NanoWallet {
         const recovered = await this.reconcile(record);
         if (['CONFIRMED', 'COMPETING'].includes(recovered.state))
             return { ...this.result(recovered), replayed };
-        // Retrying only these exact durable bytes is safe even when a prior publication response was lost.
         const current = await this.rpc.accountSnapshotOrNotFound(record.source);
         if ((record.previous === ZERO_HASH && current !== null) || (record.previous !== ZERO_HASH && (!current || !this.matches(current, record))))
             return { ...this.result(this.journal.state(record.id, 'UNKNOWN', this.now())), replayed };
-        const unknown = this.journal.state(record.id, 'UNKNOWN', this.now());
+        let unknown = recovered;
+        const receive = record.kind === 'receive' && !devOnly;
+        if (receive) this.refreshPolicy();
+        const publish = () => {
+            unknown = this.journal.state(record.id, 'UNKNOWN', this.now());
+            return this.rpc.process(block, record.kind === 'transfer' ? 'send' : block.previous === ZERO_HASH ? 'open' : 'receive');
+        };
         try {
-            await this.rpc.process(block, record.kind === 'transfer' ? 'send' : block.previous === ZERO_HASH ? 'open' : 'receive');
+            // Observation survives revocation. Start any broadcast of the original
+            // receive bytes under the grant lock, then release it before awaiting RPC.
+            const publication = receive
+                ? withNanoReceivePermission(this.dataDir, this.configuration, allowed => allowed ? publish() : undefined)
+                : publish();
+            if (!publication) return { ...this.result(unknown), replayed };
+            await publication;
         }
-        catch {
+        catch (error) {
+            if (unknown === recovered) throw error;
             return { ...this.result(unknown), replayed };
         }
         return { ...this.result(await this.reconcile(unknown)), replayed };
@@ -603,11 +626,17 @@ export class NanoWallet {
     }
 }
 export async function dispatchNanoOperation(env: NodeJS.ProcessEnv, operation: string, args: Record<string, unknown> = {},
-    selectWorkProvider?: NanoWalletOpenOptions['selectWorkProvider']): Promise<Record<string, unknown>> {
+    selectWorkProvider?: NanoWalletOpenOptions['selectWorkProvider'], expected?: NanoWalletConfiguration): Promise<Record<string, unknown>> {
     if (operation === 'message.verify')
         return { valid: verifyMessageArgs(args) };
+    if (expected && (operation === 'receivable.list' || operation === 'balance.get')) {
+        const config = loadConfiguration(defaultDataDirectory(env), {readOnly:true});
+        if (!isDeepStrictEqual(config, expected)) fail('WALLET_CONFIGURATION_CHANGED');
+        return readNanoAccount(config, new NanoRpcClient(config.rpcUrl, config.network), operation, args);
+    }
     const wallet = NanoWallet.open({ dataDir: defaultDataDirectory(env), ...(selectWorkProvider && { selectWorkProvider }) });
     try {
+        if (expected && !isDeepStrictEqual(wallet.configuration, expected)) fail('WALLET_CONFIGURATION_CHANGED');
         return await wallet.call(operation, args);
     }
     finally {

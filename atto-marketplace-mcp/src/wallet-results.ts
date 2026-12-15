@@ -46,7 +46,6 @@ export function publicWalletIdentity(value: unknown): WalletIdentity {
   address(parsed.address, parsed.asset);
   if (parsed.asset === 'ATTO' ? !/^atto:(live|beta|dev|local)$/.test(parsed.network) || parsed.index > 0x7fff_ffff
     : !/^nano:(mainnet|beta|dev)$/.test(parsed.network)) invalid();
-  same(parsed.permissions.receive, parsed.permissions.externalTransfers);
   return parsed;
 }
 

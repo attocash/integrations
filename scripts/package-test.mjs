@@ -68,6 +68,7 @@ async function verifySourceInstall() {
 async function verifyMarketplace(directory, cliDirectory) {
   const published = await manifest(directory);
   assert.equal(published.name, '@attocash/marketplace-mcp');
+  assert.equal(published.mcpName, 'io.github.attocash/marketplace-mcp');
   assert.equal(published.dependencies['@attocash/cli'], cliManifest.version);
   assert.equal(published.dependencies['@attocash/atto-marketplace-nano-adapter'], nanoManifest.version);
   assert.equal(published.dependencies['@attocash/commons-core'], '8.0.2');
@@ -221,6 +222,7 @@ try {
   await verifyCli(cliDirectory, pairPrefix, false);
   await verifyMarketplace(marketplaceDirectory, cliDirectory);
   const mcp = await manifest(mcpDirectory);
+  assert.equal(mcp.mcpName, 'io.github.attocash/wallet-mcp');
   assert.equal(mcp.dependencies['@attocash/cli'], cliManifest.version);
   assert.equal(mcp.bundleDependencies, undefined);
   assert.deepEqual(mcp.bin, { 'atto-mcp': 'dist/main.js' });
@@ -263,6 +265,7 @@ try {
     join(root, 'atto-marketplace-mcp/test/node-wallet-host.test.mjs'),
     join(root, 'atto-marketplace-mcp/test/atto-payment-wallet-host.test.mjs'),
     join(root, 'atto-marketplace-mcp/test/wallet-results.test.mjs'),
+    join(root, 'atto-marketplace-mcp/test/earning-wallet.test.mjs'),
     join(root, 'atto-marketplace-mcp/test/receive-recovery-errors.test.mjs'),
     join(root, 'atto-marketplace-mcp/test/wallet-access.test.mjs'),
     join(root, 'atto-marketplace-mcp/test/compact-atto-setup.test.mjs'),

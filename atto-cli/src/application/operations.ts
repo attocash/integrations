@@ -25,6 +25,11 @@ const endpoint = z.url().max(2048).refine(value => {
   const url = new URL(value);
   return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash;
 }, 'Use an HTTP(S) endpoint without credentials, query parameters, or fragments.');
+export const walletSettingsSchema = z.object({
+  network: z.enum(['LIVE', 'BETA', 'DEV', 'LOCAL']), nodeUrl: endpoint,
+  nodeBatchSize: z.number().int().min(1).max(1000).nullable().optional(),
+  workerUrl: endpoint, representative: address, autoReceive: z.boolean(), minReceiveRaw: integer,
+});
 const amount = z.strictObject({ amount: decimal, unit });
 const signedMessageInput = z.object({
   message: z.string().refine(value => Buffer.byteLength(value, 'utf8') <= 65_536, 'Message UTF-8 bytes must not exceed 65536.').optional(),
@@ -85,13 +90,13 @@ export const operations: readonly RegisteredOperation[] = [
   { name: 'doctor', ...read, allowDuringReset: true, skipLabelDecoration: true,
     description: 'Diagnose this process environment, profile, keyring credential access, node APIs and streaming, worker proof of work, and wallet readiness. Full checks can take up to 60 seconds and may trigger an OS keyring prompt. Returns structured checks and actionable remediation, never recovery material. Does not repair settings, grant access, sign, publish, receive, or modify wallet state. Available in read-only sessions. Rerun after an authorized repair; client environment changes require restarting the MCP connection.', schema: z.strictObject({ globalDirectory: z.boolean().optional() }) },
   { name: 'wallet_status', ...read, localOnly: true, allowDuringReset: true,
-    description: 'Read public wallet configuration, readiness, network, and auto-receive status. Never returns recovery material.', schema: z.strictObject({}) },
+    description: 'Read public wallet configuration, readiness, network, explicit receiveIndexes, and auto-receive status. Never returns recovery material.', schema: z.strictObject({}) },
   { name: 'message_sign', ...approvedWrite, skipLabelDecoration: true,
     description: 'Sign exact message bytes using the ATTO Signed Message v1 framing. Requires an existing address index granted by a locally approved messageSigningIndexes setting and normal MCP spend access. Handles any challenge like a credential: do not sign untrusted requests. Input is exact UTF-8 text or even-length hex (including empty bytes), capped at 64 KiB.', schema: signingMessage },
   { name: 'message_verify', ...read, skipLabelDecoration: true,
     description: 'Verify an ATTO Signed Message v1 signature over exact UTF-8 text or hex bytes using an Atto address or public key. Public data only; never reads wallet credentials. Input is capped at 64 KiB.', schema: verificationMessage },
   { name: 'wallet_configure', ...approvedWrite, localOnly: true, destructive: true, idempotent: true,
-    description: 'Update the supplied wallet settings, preserving omitted settings. nodeBatchSize overrides the accounts/ranges per node request (1-1000); null selects automatic defaults: 5 for official Atto gatekeeper URLs, 1000 for custom nodes. Custom gateways can explicitly select 5. Representative is the default for opening accounts; use representative_change for an existing account. Changes apply to this shared wallet.', schema: z.strictObject({ network: z.enum(['LIVE', 'BETA', 'DEV', 'LOCAL']).optional(), nodeUrl: endpoint.optional(), nodeBatchSize: z.number().int().min(1).max(1000).nullable().optional(), workerUrl: endpoint.optional(), representative: address.optional(), autoReceive: z.boolean().optional(), minReceiveRaw: integer.optional() }).refine(value => Object.values(value).some(value => value !== undefined), 'Supply at least one setting.') },
+    description: 'Update the supplied wallet settings, preserving omitted settings. nodeBatchSize overrides the accounts/ranges per node request (1-1000); null selects automatic defaults: 5 for official Atto gatekeeper URLs, 1000 for custom nodes. Custom gateways can explicitly select 5. Representative is the default for opening accounts; use representative_change for an existing account. Changes apply to this shared wallet.', schema: walletSettingsSchema.strict().partial().refine(value => Object.values(value).some(value => value !== undefined), 'Supply at least one setting.') },
   { name: 'address_add', ...approvedWrite, localOnly: true,
     description: 'Add and activate the next wallet address after the highest saved index. Includes it in default balances and automatic receiving. Does not open an account on the network. Each call adds a different address.', schema: z.strictObject({}) },
   { name: 'address_derive', ...approvedWrite, localOnly: true, idempotent: true,
@@ -142,9 +147,9 @@ export const operations: readonly RegisteredOperation[] = [
   { name: 'terms_accept', ...approvedWrite, localOnly: true,
     description: 'Persist acknowledgement of the specified terms version for USD-priced payments. Call only after the user has read and explicitly accepted those terms.', schema: z.strictObject({ version: z.string().min(1).max(128), accepted: z.literal(true) }) },
   { name: 'receive', ...approvedWrite,
-    description: 'Receive one pending payment by hash, opening the account if needed.', schema: z.strictObject({ index: index.default(0), hash, representative: address.optional() }) },
+    description: 'Receive one pending payment by hash, opening the account if needed. Receive-only grants require an approved index and use the configured representative.', schema: z.strictObject({ index: index.default(0), hash, representative: address.optional() }) },
   { name: 'receive_all', ...approvedWrite,
-    description: 'Receive a bounded set of pending payments for a key index, opening the account if needed.', schema: z.strictObject({ index: index.default(0), limit: limit.default(100), timeoutMs: timeoutMs.default(2000), representative: address.optional() }) },
+    description: 'Receive a bounded set of pending payments for a key index, opening the account if needed. Receive-only grants require an approved index and use the configured representative.', schema: z.strictObject({ index: index.default(0), limit: limit.default(100), timeoutMs: timeoutMs.default(2000), representative: address.optional() }) },
   { name: 'representative_change', ...approvedWrite, destructive: true,
     description: 'Publish a representative change for an existing account. Selecting its current representative returns REPRESENTATIVE_UNCHANGED without publishing.', schema: z.strictObject({ index: index.default(0), representative: address }) },
   { name: 'limits_get', ...read,

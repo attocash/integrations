@@ -194,12 +194,17 @@ export function validateApprovalResponse(request: MarketplaceProofApprovalReques
 export async function verifyApprovalSignature(request: MarketplaceProofApprovalRequest, response: Pick<MarketplaceProofApprovalResponse, 'signature'>,
   sourceEnv: NodeJS.ProcessEnv = process.env): Promise<void> {
   requireUserApproval(request);
+  return verifyTypedSignature(request, response.signature);
+}
+
+/** In-memory pairs use the same signature checks without enabling standalone file approval. */
+export async function verifyTypedSignature(request: MarketplaceProofApprovalRequest, signature: string): Promise<void> {
   if (request.controller.network === 'ATTO') {
-    if (!await validAttoProof(request.controller.address, request.challenge.message, response.signature)) throw invalidFile();
+    if (!await validAttoProof(request.controller.address, request.challenge.message, signature)) throw invalidFile();
     return;
   }
-  if (!/^[A-Fa-f0-9]{128}$/.test(response.signature)) throw invalidFile();
-  if (!offchainVerify(request.controller.address, request.challenge.message, response.signature)) throw invalidFile();
+  if (!/^[A-Fa-f0-9]{128}$/.test(signature)) throw invalidFile();
+  if (!offchainVerify(request.controller.address, request.challenge.message, signature)) throw invalidFile();
 }
 
 /** Marketplace MCP prepares and consumes account-owner approvals only. */

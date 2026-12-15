@@ -23,33 +23,73 @@ function unchangedRecovery(f, before, reads, publications) {
   assert.equal(f.state.publicationAttempts.length, publications);
 }
 
-test('private RECEIVE saves its exact amount before publication and retains it through uncertain restart', { timeout: 30_000 }, async t => {
-  // Given a private wallet with an incoming SEND and a worker failure before publication.
+for (const marketplace of [false, true]) test(`a failed ${marketplace ? 'Marketplace' : 'standalone'} RECEIVE worker leaves the account available to Marketplace`, { timeout: 30_000 }, async t => {
   const f = await fixture(t, [100, 0], undefined, '100', undefined, privateOptions);
   const sent = await incoming(f);
+  const second = await incoming(f, 'second-receipt', '2');
   f.state.failWork = true;
-  const mcp = f.open('mcp', privateOptions);
-  const receiving = mcp.call('receive', { index: 1, hash: sent.hash });
-  let pending;
-  try {
-    await until(() => f.app.store.get(keyFor(sent.hash)));
-    // When the pre-sign journal is durable but native publication has not begun.
-    const saved = f.app.store.get(keyFor(sent.hash));
-    // Then the exact amount is already bound to this candidate.
-    assert.equal(saved.amountAtomic, '7');
-    assert.equal(f.state.publicationAttempts.length, 1);
-  } finally { pending = await receiving; }
+  const mcp = f.open('mcp', {internalMarketplaceReceiveSafety:marketplace});
+  const args = { index: 1, hash: sent.hash };
+  await assert.rejects(mcp.call('receive', args), { code: 'WORK_FAILED' });
+  assert.equal(f.app.store.get(keyFor(sent.hash)), undefined);
+  assert.equal(f.state.publicationAttempts.length, 2);
+  await mcp.close();
+
+  f.state.failWork = false;
+  const restarted = f.open('mcp');
+  exactAmount(await restarted.call('receive', { index: 1, hash: second.hash }), '2');
+  exactAmount(await restarted.call('receive', args));
+  assert.equal((await restarted.call('send', f.request('after-worker-failure', '1', { index: 1 }))).status, 'published');
+  assert.equal(f.state.publicationAttempts.length, 5);
+});
+
+test('private RECEIVE retains exact signed bytes and amount across interruption at the publication boundary', { timeout: 30_000 }, async t => {
+  const f = await fixture(t, [100, 1], undefined, '100', undefined, privateOptions);
+  const sent = await incoming(f);
+  const mcp = f.open('mcp');
+  const key = keyFor(sent.hash);
+  const set = mcp.store.set.bind(mcp.store);
+  let failBeforeCommit = true;
+  mcp.store.set = (name, value) => {
+    if (name === key && failBeforeCommit) throw new Error('Unable to persist the candidate');
+    set(name, value);
+    if (name === key) throw new Error('Interrupted immediately after durable commit');
+  };
+  await assert.rejects(mcp.call('receive', { index: 1, hash: sent.hash }), /Unable to persist the candidate/);
+  assert.equal(f.app.store.get(key), undefined);
+  assert.equal(f.state.publicationAttempts.length, 1);
+  failBeforeCommit = false;
+  const pending = await mcp.call('receive', { index: 1, hash: sent.hash });
   exactAmount(pending);
   assert.equal(pending.status, 'unknown');
-  const saved = f.app.store.get(keyFor(sent.hash));
+  const saved = f.app.store.get(key);
+  const signed = AttoTransaction.fromJson(saved.transactionJson);
+  assert.equal(await signed.isValid(), true);
+  assert.equal(signed.hash.toString(), pending.hash);
+  assert.equal(signed.block.sendHash.toString(), sent.hash);
+  assert.equal(saved.amountAtomic, '7');
+  assert.equal(f.state.publicationAttempts.length, 1);
   await mcp.close();
   f.forbidSecrets();
   const reads = f.secretReads, requests = f.state.requests.length;
   const restarted = f.open('mcp');
+  const standalone = f.open('mcp', {internalMarketplaceReceiveSafety:false});
+  assert.equal((await standalone.call('receive', { index: 1, hash: sent.hash })).hash, pending.hash);
+  unchangedRecovery(f, { key, saved }, reads, 1);
+  await standalone.close();
+  const denied = f.open('mcp', {internalMarketplaceAuthorizeWrite: () => { throw new Error('Revoked'); }});
+  assert.deepEqual(await denied.call('receive', { index: 1, hash: sent.hash }), pending);
+  unchangedRecovery(f, { key, saved }, reads, 1);
+  await denied.close();
+  await assert.rejects(restarted.call('send', f.request('interrupted-receipt', '1', { index: 1 })), { code: 'SOURCE_FENCED' });
   const replay = await restarted.call('receive', { index: 1, hash: sent.hash });
   assert.equal(replay.hash, pending.hash);
   exactAmount(replay);
-  unchangedRecovery(f, { key: keyFor(sent.hash), saved }, reads, 1);
+  assert.equal(replay.status, 'received');
+  assert.equal(f.secretReads, reads);
+  assert.equal(f.state.publicationAttempts.length, 2);
+  assert.equal(f.state.publicationAttempts[1].toJson(), saved.transactionJson);
+  assert.equal(f.app.store.get(key).result.hash, pending.hash);
   assert.equal(f.state.requests.slice(requests).some(value => value.path === `/transactions/${sent.hash}`), false);
 });
 
@@ -203,6 +243,8 @@ test('complete standalone records replay offline with their original shape and e
   assert.deepEqual(saved.result, nativeResult);
   assert.deepEqual(received.amount, { raw: '7', atto: '0.000000007' });
   f.state.hideHashLookup = true;
+  // Count the original RECEIVE's speculative work request before measuring offline replay.
+  await until(() => f.state.works.some(work => work.target === received.hash));
   await f.reopen();
   f.forbidSecrets();
   const reads = f.secretReads, requests = f.state.requests.length;

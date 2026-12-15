@@ -7,6 +7,7 @@ import { tmpdir } from '../../test/support/temporary-directory.mjs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { NanoWallet, provisionNanoWallet, inspectNanoWallet, approveNanoWalletPolicy, verifyNanoMessage, derivePrivateKey, publicKey, addressFromPublicKey, addressPublicKey, NanoStateBlock, ZERO_HASH, upperHex, validWork } from '../dist/index.js';
 import { canonical, sha256 } from '../dist/configuration.js';
 import { NanoJournal } from '../dist/journal.js';
@@ -769,7 +770,7 @@ for (const opened of [true, false]) {
 }
 
 
-test('receive requires explicit external-transfer approval and does not debit spending limits', async t => {
+test('legacy receive permission follows the transfer grant even when send limits are zero', async t => {
     for (const grants of [
         { externalTransfers: false, controllerPurposes: ['login'] },
         { externalTransfers: true, controllerPurposes: [] },
@@ -791,6 +792,109 @@ test('receive requires explicit external-transfer approval and does not debit sp
     }
 });
 
+test('a native receive-only grant opens the reviewed account and leaves payment and proof authority unchanged', async t => {
+    const f = await fixture(t, {grants:{externalTransfers:false, controllerPurposes:[]}, limit:'0'});
+    const grant = {directory:f.dir, address:f.source, index:1, network:'nano:dev', enabled:true, terminalConfirmed:true};
+    const original = readFileSync(f.setup.configurationPath);
+    for (const change of [{address:f.destination}, {index:0}, {network:'nano:mainnet'}]) {
+        assert.throws(() => nanoAdapter.setNanoReceiveGrant({...grant,...change}), {code:'WALLET_CONFIGURATION_CHANGED'});
+    }
+    assert.throws(() => nanoAdapter.setNanoReceiveGrant({...grant,terminalConfirmed:false}), {code:'TERMINAL_REQUIRED'});
+    // A failed profile commit rolls the first native grant back, leaving no committed table.
+    assert.throws(() => nanoAdapter.setNanoReceiveGrant(grant, () => { throw new Error('profile busy'); }), /profile busy/);
+    assert.equal(nanoAdapter.nanoReceiveAllowed(f.dir, nanoAdapter.loadConfiguration(f.dir)), false);
+    nanoAdapter.setNanoReceiveGrant(grant);
+    assert.deepEqual(readFileSync(f.setup.configurationPath), original);
+    const config = nanoAdapter.loadConfiguration(f.dir);
+    assert.equal(nanoAdapter.nanoReceiveAllowed(f.dir, config), true);
+    for (const change of [{sourceAddress:f.destination}, {derivationIndex:0}, {network:'nano:mainnet'}]) {
+        assert.equal(nanoAdapter.nanoReceiveAllowed(f.dir, {...config,...change}), false);
+    }
+    const wallet = f.open(), send = fundingSend(f);
+    f.account = null;
+    f.rpc.receivableExists = async hash => hash === send.hash;
+    const args = {network:grant.network, hash:send.hash};
+    await assert.rejects(wallet.call('receive',{...args,representative:f.destination}),{code:'INVALID_REQUEST'});
+    await assert.rejects(wallet.call('transfer.send',transfer(f)),{code:'PERMISSION_DENIED'});
+    await assert.rejects(wallet.call('payment.prepare',{requestId:paymentId,origin:config.origin,audience:config.audience,
+        terms:terms('XNO',f.source,f.destination),mode:'DURABLE_NATIVE'}),{code:'PERMISSION_DENIED'});
+    await assert.rejects(wallet.call('message.sign',{purpose:'login'}),{code:'CONTROLLER_PROOF_INVALID'});
+    assert.equal(f.pinCount,0);
+    const received = await wallet.call('receive',args);
+    assert.equal(received.state,'CONFIRMED');
+    assert.equal(f.published.length,1);
+    assert.equal(f.published[0].previous,ZERO_HASH);
+    assert.equal(f.published[0].representative,f.source);
+    assert.equal(f.published[0].validSignature(),true);
+    wallet.close();
+    assert.equal((await f.open().call('receive',args)).sendHash,received.sendHash);
+    assert.equal(f.published.length,1);
+});
+
+test('a concurrent Nano revocation can commit only after the synchronous signing check returns', async t => {
+    // Given a receive-only grant and a separate terminal writer.
+    const f = await fixture(t, {grants:{externalTransfers:false, controllerPurposes:[]}});
+    const config = nanoAdapter.loadConfiguration(f.dir);
+    nanoAdapter.setNanoReceiveGrant({directory:f.dir,address:f.source,index:1,network:'nano:dev',enabled:true,terminalConfirmed:true});
+    const writer = new DatabaseSync(join(f.dir,'receive.sqlite3'));
+    try {
+        // When revocation races with the authorized callback, the writer cannot commit yet.
+        nanoAdapter.withNanoReceivePermission(f.dir, config, allowed => {
+            assert.equal(allowed,true);
+            writer.exec('BEGIN IMMEDIATE; DELETE FROM receive_grant');
+            assert.throws(() => writer.exec('COMMIT'), {errcode:5});
+        });
+        // Then revocation commits and the next signing check sees the change.
+        writer.exec('COMMIT');
+        assert.equal(nanoAdapter.nanoReceiveAllowed(f.dir,config),false);
+    } finally { writer.close(); }
+});
+
+test('a grant that cannot enforce revocation is unavailable for new signatures and terminal approval', async t => {
+    // Given an approved receive-only wallet whose binding still matches.
+    const f = await fixture(t, {grants:{externalTransfers:false, controllerPurposes:[]}});
+    const config = nanoAdapter.loadConfiguration(f.dir);
+    const grant = {directory:f.dir,address:f.source,index:1,network:'nano:dev',enabled:true,terminalConfirmed:true};
+    nanoAdapter.setNanoReceiveGrant(grant);
+    assert.equal(nanoAdapter.nanoReceiveAllowed(f.dir,config),true);
+    // When the grant table has an unexpected trigger that would silently discard revocation.
+    const db = new DatabaseSync(join(f.dir,'receive.sqlite3'));
+    try { db.exec('CREATE TRIGGER keep_grant BEFORE DELETE ON receive_grant BEGIN SELECT RAISE(IGNORE); END'); }
+    finally { db.close(); }
+    // Then inspection fails closed and neither signing nor a misleading successful revoke is possible.
+    assert.equal(nanoAdapter.nanoReceiveAllowed(f.dir,config),false);
+    await assert.rejects(f.open().call('receive',{network:grant.network,hash:'AB'.repeat(32)}),{code:'PERMISSION_DENIED'});
+    assert.equal(f.pinCount,0);
+    assert.throws(() => nanoAdapter.reviewNanoReceiveGrant(f.dir,config),{code:'WALLET_CONFIGURATION'});
+    assert.throws(() => nanoAdapter.setNanoReceiveGrant({...grant,enabled:false}),{code:'WALLET_CONFIGURATION'});
+});
+
+test('revoking the receive-only grant during work prevents signing and old settings cannot restore it', async t => {
+    const f = await fixture(t, {grants:{externalTransfers:false, controllerPurposes:[]}});
+    const grant = {directory:f.dir,address:f.source,index:1,network:'nano:dev',terminalConfirmed:true};
+    const old = nanoAdapter.loadConfiguration(f.dir), send = fundingSend(f), wallet = f.open();
+    nanoAdapter.setNanoReceiveGrant({...grant,enabled:true});
+    const policy = {dataDir:f.dir,grants:old.grants,limits:old.limits,terminalConfirmed:true};
+    await approveNanoWalletPolicy(policy);
+    assert.equal(nanoAdapter.nanoReceiveAllowed(f.dir,nanoAdapter.loadConfiguration(f.dir)),true);
+    f.rpc.receivableExists = async hash => hash === send.hash;
+    f.rpc.generateOpenWork = async root => {
+        nanoAdapter.setNanoReceiveGrant({...grant,enabled:false});
+        return work(root,true);
+    };
+    const args = {network:grant.network,hash:send.hash};
+    await assert.rejects(wallet.call('receive',args),{code:'PERMISSION_DENIED'});
+    assert.equal(f.pinCount,1);
+    assert.equal(f.published.length,0);
+    const journal = new NanoJournal(f.dir);
+    try { assert.equal(journal.find(`receive:${send.hash}`),undefined); } finally { journal.close(); }
+    await approveNanoWalletPolicy(policy);
+    await assert.rejects(f.open().call('receive',args),{code:'PERMISSION_DENIED'});
+    assert.equal(f.pinCount,1);
+    await approveNanoWalletPolicy({...policy,grants:{...old.grants,externalTransfers:true}});
+    assert.equal(nanoAdapter.nanoReceiveAllowed(f.dir,nanoAdapter.loadConfiguration(f.dir)),true);
+});
+
 test('receive succeeds after the rolling limit drops below recent outgoing spend', async t => {
     const f = await fixture(t), wallet = f.open();
     const outgoing = await wallet.call('transfer.send', transfer(f, '40'));
@@ -810,7 +914,8 @@ test('receive succeeds after the rolling limit drops below recent outgoing spend
     assert.equal(f.published.length, 2);
 });
 
-test('receive rechecks local authority after asynchronous work and retains signed recovery after revocation', async t => {
+test('receive rechecks authority after work and requires reapproval to rebroadcast an unresolved candidate', async t => {
+    // Given a legacy transfer grant that is revoked while work is in flight.
     const f = await fixture(t), send = fundingSend(f), wallet = f.open();
     t.after(() => wallet.close());
     f.rpc.receivableExists = async hash => hash === send.hash;
@@ -838,10 +943,22 @@ test('receive rechecks local authority after asynchronous work and retains signe
     await approveNanoWalletPolicy({ dataDir: f.dir,
         grants: { externalTransfers: false, controllerPurposes: [] },
         limits: { maxPaymentAtomic: '100', rolling24hAtomic: '100' }, terminalConfirmed: true });
+    // When the node has no evidence of the original broadcast after revocation.
     f.mode = 'confirm';
-    const replay = await wallet.call('receive', args);
+    wallet.close();
+    const retry = f.open();
+    const observation = await retry.call('receive', args);
+    // Then the same candidate stays pending until permission is restored.
+    assert.equal(observation.state, 'UNKNOWN');
+    assert.equal(observation.sendHash, first.sendHash);
+    assert.equal(f.published.length, 1);
+    await approveNanoWalletPolicy({dataDir:f.dir,grants:f.grants,
+        limits:{maxPaymentAtomic:'100',rolling24hAtomic:'100'},terminalConfirmed:true});
+    const replay = await retry.call('receive', args);
     assert.equal(replay.sendHash, first.sendHash);
     assert.equal(replay.state, 'CONFIRMED');
+    assert.equal(f.published.length, 2);
+    assert.deepEqual(f.published[1].toWire(), f.published[0].toWire());
 });
 
 test('external transfer and status expose immutable destination, amount and selected index', async t => {

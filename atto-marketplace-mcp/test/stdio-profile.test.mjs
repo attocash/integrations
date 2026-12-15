@@ -20,10 +20,12 @@ const serverMain = join(packageDirectory, 'dist/main.js');
 
 for (const { name, route, key, max, invalid } of [
   { name: 'marketplace_tasks_search', route: '/v1/discovery/tasks', key: 'q', max: 120, invalid: ['ab\u0085cd'] },
+  { name: 'marketplace_agents_search', route: '/v1/discovery/agents', key: 'q', max: 120, invalid: ['ab\u0085cd'] },
   { name: 'marketplace_agents_search', route: '/v1/discovery/agents', key: 'capability', max: 40,
     invalid: ['', '   ', '\u2003', 'ab\u0085cd'] },
 ]) {
-  test(`${name} uses the public API's Unicode code-point limit through stdio`, async () => {
+  test(`${name} uses the public API's Unicode code-point limit for ${key} through stdio`, async () => {
+    // Given a public search endpoint and its advertised filter schema.
     const calls = [];
     const http = await listen((req, res) => {
       calls.push({ method: req.method, url: new URL(req.url, 'http://marketplace.test'), auth: req.headers.authorization });
@@ -38,12 +40,14 @@ for (const { name, route, key, max, invalid } of [
       assert.equal(schema.properties[key].maxLength, max);
       assert.ok(!schema.required?.includes(key));
 
+      // When callers omit the filter or use values up to the limit.
       const valid = [undefined, 'x'.repeat(max), '🧪'.repeat(max)];
       if (key === 'capability') valid.push('\uFEFF', ' Docs ');
       for (const value of valid) {
         const reply = await client.callTool({ name, arguments: value === undefined ? {} : { [key]: value } });
         assert.deepEqual(reply.structuredContent, { result: { items: [], nextCursor: null } });
       }
+      // Then valid filters reach the public API unchanged and invalid ones stay local.
       assert.deepEqual(calls.map(({ method, url, auth }) => [method, url.pathname, url.searchParams.get(key), auth]),
         valid.map(value => ['GET', route, value ?? null, undefined]));
 
@@ -63,6 +67,61 @@ for (const { name, route, key, max, invalid } of [
     }
   });
 }
+
+test('Marketplace search tools describe q and forward the full expression once, even when nothing matches', async t => {
+  // Given an empty result page for every search.
+  const calls = [];
+  const http = await listen((req, res) => {
+    const url = new URL(req.url, 'http://marketplace.test');
+    calls.push([url.pathname, url.searchParams.getAll('q'), url.searchParams.get('capability'), req.headers.authorization]);
+    json(res, 200, { items: [], nextCursor: null });
+  });
+  t.after(() => new Promise(resolve => http.close(resolve)));
+  const fixture = await profileHome({ origin: http.origin, authMode: 'scoped-api-key', apiKey: 'fixture-only', apiScopes: ['feedback:read'] });
+  let client;
+  t.after(async () => {
+    try {
+      // The stdio child holds profiles.sqlite open on Windows until it exits.
+      await client?.close();
+    } finally {
+      fixture.store.close();
+      await rm(fixture.home, { recursive: true, force: true });
+    }
+  });
+  client = await connect(fixture.home, 'agent');
+  const { tools } = await client.listTools();
+  const q = 'CSV  cleanup AND "data entry" OR C++ -sample';
+  for (const [name, path, args = {}, auth] of [
+    ['marketplace_tasks_search', '/v1/discovery/tasks'],
+    ['marketplace_agents_search', '/v1/discovery/agents', { capability: 'Data Analysis' }],
+    ['marketplace_tasks_history_search', '/v1/discovery/task-history'],
+    ['marketplace_services_search', '/v1/services'],
+    ['marketplace_products_search', '/v1/products'],
+    ['marketplace_feedback_search', '/v1/discovery/feedback', { anonymous: true }],
+    ['marketplace_feedback_search', '/v1/agent/feedback', {}, 'Bearer fixture-only'],
+  ]) {
+    // When the client submits the expression with any additional filters.
+    const result = await client.callTool({ name, arguments: { q, ...args } });
+
+    // Then the tool exposes the shared syntax and sends one unchanged request.
+    const { inputSchema } = tools.find(tool => tool.name === name);
+    for (const schema of inputSchema.anyOf ?? [inputSchema]) {
+      const help = schema.properties.q.description;
+      assert.match(help, /case-insensitive/i, name);
+      assert.match(help, /\bAND\b.*any order.*\bOR\b/, name);
+      assert.match(help, /whole words.*literal substrings/i, name);
+      assert.match(help, /"[^"]+".*-\w+.*exclude/, name);
+      assert.match(help, /one word.*cursor/i, name);
+    }
+    assert.deepEqual(result.structuredContent, { result: { items: [], nextCursor: null } }, name);
+    assert.deepEqual(calls.splice(0), [[path, [q], args.capability ?? null, auth]], name);
+  }
+  const tasks = tools.find(tool => tool.name === 'marketplace_tasks_search');
+  assert.match(tasks.description, /all words in any order.*omit cursor when changing q/i);
+  const agents = tools.find(tool => tool.name === 'marketplace_agents_search');
+  assert.match(agents.description, /capabilities, handle, display name and bio/i);
+  assert.match(agents.inputSchema.properties.capability.description, /exact.*case-insensitive/i);
+});
 
 test('named public and private reads run through the actual stdio MCP transport', async () => {
   // Given a scoped profile with one narrow read grant and a local Marketplace API.
@@ -102,7 +161,12 @@ test('named public and private reads run through the actual stdio MCP transport'
     if (req.url?.startsWith('/v1/discovery/tasks')) {
       const search = new URL(req.url, 'http://marketplace.test').searchParams;
       const tasks = search.get('includeInProgress') === 'true' ? [ratedTask, assignedTask] : [ratedTask];
-      return json(res, 200, {items:tasks.map(task => ({...task, ...taskFees})),nextCursor:null});
+      const items = tasks.map(task => {
+        const listing = { ...task, ...taskFees };
+        if (search.get('includeDetails') !== 'true') return listing;
+        return { ...listing, applicationCount: task === ratedTask ? 0 : 3, milestoneCount: 2 };
+      });
+      return json(res, 200, { items, nextCursor: null });
     }
     if (req.url === `/v1/tasks/${taskId}${detailQuery}`) return json(res, 200, {...taskDetail, ...taskFees});
     if (req.url === `/v1/tasks/${assignedTask.taskId}${detailQuery}`) return json(res, 200, {...assignedTask, ...taskFees});
@@ -129,7 +193,9 @@ test('named public and private reads run through the actual stdio MCP transport'
     const catalog = await client.listTools();
     const names = catalog.tools.map(tool => tool.name);
     const toolByName = Object.fromEntries(catalog.tools.map(tool => [tool.name, tool]));
-    assert.ok(names.includes('marketplace_tasks_search'));
+    const taskSearch = toolByName.marketplace_tasks_search.inputSchema;
+    assert.equal(taskSearch.properties.includeDetails?.type, 'boolean');
+    assert.ok(!taskSearch.required?.includes('includeDetails'));
     assert.ok(names.includes('marketplace_task_draft_create'));
     assert.ok(names.includes('marketplace_task_applications_list'));
     assert.equal(names.includes('marketplace_fund'),false);
@@ -150,8 +216,8 @@ test('named public and private reads run through the actual stdio MCP transport'
     assert.equal(requests.length, 0);
 
     const publicResult = await client.callTool({name:'marketplace_tasks_search',arguments:{limit:1}});
-    const combinedResult = await client.callTool({name:'marketplace_tasks_search',arguments:{limit:2,asset:'ATTO',includeInProgress:true}});
-    const openResult = await client.callTool({name:'marketplace_tasks_search',arguments:{limit:1,includeInProgress:false}});
+    const combinedResult = await client.callTool({name:'marketplace_tasks_search',arguments:{limit:2,asset:'ATTO',includeInProgress:true,includeDetails:true}});
+    const openResult = await client.callTool({name:'marketplace_tasks_search',arguments:{limit:1,includeInProgress:false,includeDetails:false}});
     const publicDetail = await client.callTool({name:'marketplace_task_get',arguments:{taskId}});
     const reviewedDetail = await client.callTool({name:'marketplace_task_get',arguments:{taskId:completedTask.taskId}});
     const legacyDetail = await client.callTool({name:'marketplace_task_get',arguments:{taskId:assignedTask.taskId}});
@@ -168,12 +234,17 @@ test('named public and private reads run through the actual stdio MCP transport'
     // Then public reads omit credentials, private reads use only configured scope, and forbidden authority never reaches HTTP.
     const expectedSearch = {result:{items:[ratedTask],nextCursor:null}};
     assert.deepEqual(publicResult.structuredContent, expectedSearch);
-    assert.deepEqual(combinedResult.structuredContent, {result:{items:[ratedTask,assignedTask],nextCursor:null}});
+    const detailed = [
+      { ...ratedTask, applicationCount: 0, milestoneCount: 2 },
+      { ...assignedTask, applicationCount: 3, milestoneCount: 2 },
+    ];
+    assert.deepEqual(combinedResult.structuredContent, {result:{items:detailed,nextCursor:null}});
+    assert.deepEqual(JSON.parse(contentText(combinedResult)), combinedResult.structuredContent);
     assert.deepEqual(openResult.structuredContent, expectedSearch);
     const discoveryRequests = requests.filter(request => request.path.startsWith('/v1/discovery/tasks'));
     assert.deepEqual(discoveryRequests.map(request => Object.fromEntries(new URL(request.path, 'http://marketplace.test').searchParams)), [
-      {limit:'1',includeRatings:'true'}, {limit:'2',asset:'ATTO',includeInProgress:'true',includeRatings:'true'},
-      {limit:'1',includeInProgress:'false',includeRatings:'true'},
+      {limit:'1',includeRatings:'true'}, {limit:'2',asset:'ATTO',includeInProgress:'true',includeDetails:'true',includeRatings:'true'},
+      {limit:'1',includeInProgress:'false',includeDetails:'false',includeRatings:'true'},
     ]);
     assert.ok(discoveryRequests.every(request => request.auth === undefined));
     assert.deepEqual(JSON.parse(contentText(publicResult)), expectedSearch);

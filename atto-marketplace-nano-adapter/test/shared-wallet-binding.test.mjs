@@ -85,10 +85,14 @@ test('claim-before-config crashes resume only the original directory and recover
   await assert.rejects(async()=>provisionNanoWallet(f.options('replacement')), { code: 'WALLET_JOURNAL_BINDING' });
   assert.deepEqual(await provisionNanoWallet(options), result);
   const temporary = join(dirname(claimPath), `.nano-${'a'.repeat(32)}.tmp`); linkSync(claimPath, temporary);
+  assert.throws(()=>loadConfiguration(options.dataDir,{readOnly:true}),{code:'WALLET_JOURNAL_BINDING'});
+  assert.equal(existsSync(temporary),true);
   assert.equal(statSync(claimPath).nlink, 2); assert.deepEqual(loadConfiguration(options.dataDir), config);
   assert.equal(existsSync(temporary), false); assert.equal(statSync(claimPath).nlink, 1); assert.deepEqual(readFileSync(claimPath), bytes);
   const configBytes=readFileSync(result.configurationPath), configTemporary=join(options.dataDir,`.nano-${'b'.repeat(32)}.tmp`);
   linkSync(result.configurationPath,configTemporary);assert.equal(statSync(result.configurationPath).nlink,2);
+  assert.throws(()=>loadConfiguration(options.dataDir,{readOnly:true}),{code:'PRIVATE_FILE'});
+  assert.equal(existsSync(configTemporary),true);
   assert.deepEqual(loadConfiguration(options.dataDir),config);assert.equal(existsSync(configTemporary),false);
   assert.deepEqual(readFileSync(result.configurationPath),configBytes);
   const occupied = f.options('occupied'); mkdirSync(occupied.dataDir, { mode: 0o700 }); writeFileSync(join(occupied.dataDir, 'wallet.json'), '{}', { mode: 0o600 });

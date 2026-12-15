@@ -276,6 +276,21 @@ Preserve those records and follow the
 before resuming payments. `wallet reset` deletes local wallet state and its stored
 phrase; it is not a password-store repair command.
 
+## Receive without granting MCP spending
+
+Use the wallet directory configured in your agent. Review the network, address
+and account index in your terminal before confirming.
+
+```sh
+atto --data-dir /absolute/path/to/profile wallet receive grant 0
+atto --data-dir /absolute/path/to/profile wallet receive status
+atto --data-dir /absolute/path/to/profile wallet receive revoke 0
+```
+
+This grant lets MCP receive into index 0 and open that account with its configured
+representative. It adds no spending, configuration or message-signing access.
+Existing spending access continues to allow receiving after revocation.
+
 ## Background receiving and work preparation
 
 ```sh

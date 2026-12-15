@@ -50,6 +50,8 @@ test('confirmed reset clears wallet state and credential while preserving profil
   const paths = ['state.sqlite', 'coordination.sqlite', 'lifecycle.sqlite', 'account-locks/0.sqlite', 'profile.json'];
   const inodes = paths.map(path => statSync(join(directory, path)).ino);
   app.store.set('spending.mcpAccess', 'spend');
+  app.store.set('wallet.receiveGrants', [{ directory, fingerprint: identity.fingerprint, network: 'LIVE', index: 0, address: identity.address }]);
+  assert.deepEqual((await app.call('wallet_status')).receiveIndexes, [0]);
   app.store.set('spending.pool', { indexes: [0, 1], consolidate: true });
   app.store.set('spending.policy', { perRequest: { amount: '3', unit: 'RAW' }, rolling: [] });
   app.store.set('market.terms', { version: 'synthetic' });
@@ -73,7 +75,7 @@ test('confirmed reset clears wallet state and credential while preserving profil
   assert.deepEqual(status.addresses, []);
   assert.deepEqual(status.pool, { indexes: [0], consolidate: false });
   assert.deepEqual(reopened.ledger.policy(), { perRequest: null, rolling: [] });
-  for (const key of ['market.terms', 'receive.synthetic', 'spending.records']) assert.equal(reopened.store.get(key), undefined);
+  for (const key of ['market.terms', 'receive.synthetic', 'spending.records', 'wallet.receiveGrants']) assert.equal(reopened.store.get(key), undefined);
   assert.equal(readFileSync(join(directory, 'profile.json'), 'utf8'), profile);
   assert.deepEqual(paths.map(path => statSync(join(directory, path)).ino), inodes);
   await assert.rejects(app.call('wallet_status'), { code: 'SESSION_CLOSED' });

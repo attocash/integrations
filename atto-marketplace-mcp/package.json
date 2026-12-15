@@ -1,5 +1,6 @@
 {
   "name": "@attocash/marketplace-mcp",
+  "mcpName": "io.github.attocash/marketplace-mcp",
   "version": "0.1.0",
   "description": "MCP server for finding paid work, buying or offering quoted services, and trading digital products with direct ATTO or XNO payments on Atto Marketplace",
   "homepage": "https://atto.market/setup",

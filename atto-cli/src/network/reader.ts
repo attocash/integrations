@@ -91,7 +91,8 @@ export function eventPosition(model: unknown): { address: string; height: string
 }
 
 export class NodeReader {
-  constructor(public readonly settings: WalletSettings, private readonly headers: Record<string, string> = {}) {}
+  constructor(public readonly settings: Pick<WalletSettings, 'network' | 'nodeUrl' | 'nodeBatchSize'>,
+    private readonly headers: Record<string, string> = {}) {}
 
   private async request(path: string, signal: AbortSignal, firstEvent: boolean, body?: string): Promise<Response> {
     try {

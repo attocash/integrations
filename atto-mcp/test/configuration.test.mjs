@@ -124,3 +124,96 @@ test('an initialized wallet reports missing credentials without claiming it need
   assert.equal((await f.call('send', f.send())).status, 'published');
   assert.equal(f.state.publications.length, 2);
 });
+
+async function receiveOnlyWallet(t) {
+  const f = await wallet(t);
+  const local = f.open();
+  await f.approve(undefined, 'read-only');
+  for (const stream of [process.stdin, process.stderr]) {
+    const saved = Object.getOwnPropertyDescriptor(stream, 'isTTY');
+    Object.defineProperty(stream, 'isTTY', { configurable: true, value: true });
+    t.after(() => { if (saved) Object.defineProperty(stream, 'isTTY', saved); else delete stream.isTTY; });
+  }
+  const { setMarketplaceReceiveGrant } = await import(process.env.ATTO_TEST_CLI_PACKAGE_DIR
+    ? pathToFileURL(join(process.env.ATTO_TEST_CLI_PACKAGE_DIR, 'dist/internal-marketplace.js'))
+    : '@attocash/cli/internal-marketplace');
+  const change = (enabled, account = f.addresses[1]) => setMarketplaceReceiveGrant({
+    directory: f.directory, index: account.index, address: account.address, network: 'atto:local', enabled, terminalConfirmed: true,
+  });
+  await change(true);
+  return { ...f, local, change };
+}
+
+test('explicit receive access permits one account outside the payment pool and no other wallet writes', async t => {
+  const f = await receiveOnlyWallet(t);
+  const { hash } = await f.local.call('send', f.send());
+  const status = await f.call('wallet_status');
+  assert.deepEqual(status.receiveIndexes, [1]);
+  assert.equal(status.mcpAccess, 'read-only');
+  assert.deepEqual(status.pool.indexes, [0]);
+  const representative = f.recipient.address;
+  const reads = f.credential.reads, requests = f.state.requests.length;
+  for (const [name, args] of [
+    ['receive', { hash }], ['receive_all', {}], ['receive', { index: 1, hash, representative }],
+    ['receive_all', { index: 1, representative }], ['representative_change', { index: 1, representative }],
+    ['send', f.send()], ['wallet_configure', { autoReceive: true }], ['message_sign', { index: 1, message: 'challenge' }],
+  ]) {
+    const result = await f.client.callTool({ name, arguments: args });
+    assert.equal(result.structuredContent.error.code, 'MCP_READ_ONLY', name);
+  }
+  assert.equal(f.credential.reads, reads);
+  assert.equal(f.state.requests.length, requests);
+  const batch = await f.call('receive_all', { index: 1, limit: 1 });
+  const replay = await f.call('receive', { index: 1, hash });
+  assert.equal(batch.results[0].hash, replay.hash);
+  const snapshots = [];
+  const marketplace = f.open('mcp', { internalMarketplaceReceiveSafety: true, internalMarketplaceAuthorizeWrite: state => snapshots.push(state) });
+  assert.equal((await marketplace.call('receive', { index: 1, hash })).hash, replay.hash);
+  assert.deepEqual(snapshots.at(-1).receiveIndexes, [1]);
+  await f.change(false);
+  await assert.rejects(marketplace.call('receive', { index: 1, hash }), { code: 'MCP_READ_ONLY' });
+  await f.approve();
+  f.local.ledger.setPolicy({ perRequest: { amount: '0', unit: 'RAW' }, rolling: [] });
+  assert.equal((await f.call('receive', { index: 1, hash })).hash, replay.hash);
+  assert.equal(f.state.publicationAttempts.length, 2);
+});
+
+for (const [condition, update] of [
+  ['revocation', f => f.change(false)],
+  ['activation', f => f.local.call('address_deactivate', { index: 1 })],
+]) {
+  test(`automatic receiving subscribes only to approved accounts and rechecks ${condition} before signing`, async t => {
+    const f = await receiveOnlyWallet(t);
+    const { hash } = await f.local.call('send', f.send());
+    await f.local.call('wallet_configure', { autoReceive: true });
+    f.credential.hold = gate();
+    try {
+      await f.app.start();
+      await until(() => f.credential.waiting);
+      const streams = f.state.requests.filter(request => request.path.endsWith('/receivables/stream'));
+      assert.ok(streams.length > 0);
+      assert.ok(streams.every(request => request.path.toUpperCase().includes(f.addresses[1].publicKey)));
+      await update(f);
+    } finally { f.credential.hold.release(); }
+    await until(async () => !(await f.call('wallet_status')).autoReceive.running);
+    assert.equal(f.state.publicationAttempts.length, 1);
+    assert.equal(f.local.store.get('receive.LOCAL.' + hash), undefined);
+    assert.equal((await f.local.call('receive', { index: 1, hash })).status, 'received');
+  });
+}
+
+test('receive-only account opening signs with the configured representative', async t => {
+  const f = await receiveOnlyWallet(t);
+  await f.change(true, f.recipient);
+  const { hash } = await f.local.call('send', f.request('open-on-receive'));
+  const { settings, receiveIndexes } = await f.call('wallet_status');
+  assert.deepEqual(receiveIndexes, [1, f.recipient.index]);
+  // The fixture only publishes to existing accounts. Inspect the signed OPEN at the work boundary.
+  let candidate;
+  t.mock.method(f.app.work, 'worker', () => ({
+    async workBlock(block) { candidate = block; throw new Error('stop before publication'); },
+  }));
+  await assert.rejects(f.app.call('receive', { index: f.recipient.index, hash }), /stop before publication/);
+  assert.equal(candidate.representativeAddress.value, settings.representative);
+  assert.equal(candidate.sendHash.toString(), hash);
+});

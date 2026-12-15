@@ -5,6 +5,7 @@ export const cliExamples: Record<string, string> = {
   'atto wallet configure': 'atto wallet configure --node-url https://node-public.live.application.atto.cash --auto-receive',
   'atto wallet create': 'atto wallet create', 'atto wallet import': 'atto wallet import',
   'atto wallet reset': 'atto wallet reset', 'atto wallet backup': 'atto wallet backup', 'atto wallet receive': 'atto wallet receive',
+  'atto wallet receive grant': 'atto wallet receive grant 0', 'atto wallet receive revoke': 'atto wallet receive revoke 0',
   'atto wallet receive status': 'atto wallet receive status', 'atto wallet receive stop': 'atto wallet receive stop',
   'atto address': 'atto address add\n  atto address list', 'atto address list': 'atto address list',
   'atto address add': 'atto address add', 'atto address derive': 'atto address derive 3',

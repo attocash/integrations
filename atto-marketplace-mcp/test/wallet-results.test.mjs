@@ -131,10 +131,17 @@ test('canonical Nano mainnet identity and balance use the same public contract a
   assert.throws(()=>publicWalletIdentity({...nano,network:'nano:main'}),{code:'WALLET_RESPONSE_INVALID'});
 });
 
+test('public wallet identities preserve independent receive and transfer permissions',()=>{
+  for (const wallet of [atto,nano]) for (const receive of [true,false]) {
+    const identity={...wallet,permissions:{externalTransfers:!receive,receive}};
+    assert.deepEqual(normalizeWalletResult(identity,'identity.list',{},{}),identity);
+  }
+});
+
 test('Given foreign or malformed identities, when building a public wallet identity, then configuration mismatches fail closed',()=>{
   assert.throws(()=>publicWalletIdentity({...atto,address:nano.address}));
   assert.throws(()=>publicWalletIdentity({...nano,network:'atto:local'}));
-  assert.throws(()=>publicWalletIdentity({...atto,permissions:{...permissions,receive:false}}));
+  assert.throws(()=>publicWalletIdentity({...atto,permissions:{...permissions,receive:'false'}}));
   assert.throws(()=>normalizeWalletResult(atto,'balance.get',{balances:[{address:atto.address,index:0,balance:{raw:amount}}]},{}));
   assert.throws(()=>normalizeWalletResult(nano,'balance.get',{address:nano.address,index:7,network:nano.network,balanceAtomic:123},{}),
     {code:'WALLET_RESPONSE_INVALID'});
@@ -160,4 +167,11 @@ test('Given a Nano node behind the frozen payment baseline, when returning the w
   // The adapter raises this from payment.prepare while its confirmed frontier lags the requirement baseline.
   const failure=new NanoWalletError('NATIVE_BASELINE_UNAVAILABLE','The confirmed Nano frontier differs from the frozen payment baseline.');
   assert.equal(publicWalletErrorCode(failure),'NATIVE_BASELINE_UNAVAILABLE');
+});
+
+test('Given a Nano request ID reused with different terms, when returning the wallet error, then it keeps the shared request conflict code',async()=>{
+  const {NanoWalletError}=await import('@attocash/atto-marketplace-nano-adapter');
+  // The adapter journal raises this from transfer.send and payment.prepare when an operation ID is already bound to other terms.
+  const failure=new NanoWalletError('HANDLE_REUSE','This Nano operation identity is already bound to different terms.');
+  assert.equal(publicWalletErrorCode(failure),'REQUEST_CONFLICT');
 });
