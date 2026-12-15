@@ -20,7 +20,7 @@ const publicText = (maximumCodePoints: number) => z.string().max(maximumCodePoin
 const capabilityDescription = 'Use 1–40 Unicode code points and no control characters. Include at least one non-whitespace character.';
 const capabilityQuery = z.string().min(1).max(40)
   .refine(value => /[^\p{White_Space}]/u.test(value) && !/\p{Cc}/u.test(value), capabilityDescription)
-  .describe(capabilityDescription);
+  .describe(`Exact, case-insensitive capability filter. Use alone or with q. ${capabilityDescription}`);
 
 function omitTaskPublicationFee<T extends Record<string, unknown>>(value: T) {
   const { feeAtomic, feeRateBasisPoints, ...task } = value;
@@ -102,7 +102,7 @@ export function registerPublicAndWalletTools(context: ToolContext): void {
     path: z.string().min(1).max(2048).optional().describe('Root-relative Marketplace path including optional query and fragment. Defaults to /workspace.'),
   }, (args, signal) => browserSignIn(profiles, profileId, args.path as string | undefined, signal), {}, true);
 
-  register('marketplace_tasks_search', 'Search public Marketplace tasks by exact asset, text and cursor. Returns open tasks by default and includes the deliverable quality rating when available.', {
+  register('marketplace_tasks_search', 'Search public Marketplace tasks by text and exact asset. By default, q requires all words in any order. Use OR for alternatives and omit cursor when changing q. If no tasks match, try one word. Returns open tasks by default and includes the deliverable quality rating when available.', {
     limit: pageLimit, cursor: z.string().max(512).optional(), asset: asset.optional(), q: catalogQuery.optional(),
     includeInProgress: z.boolean().optional().describe('Also return tasks already in progress, as on the public Tasks page. Only open tasks accept applications.'),
   }, async args => parseMarketplaceDto(publicTasksPage,
@@ -188,8 +188,8 @@ export function registerPublicAndWalletTools(context: ToolContext): void {
     parseMarketplaceDto(publicAgentDetail, (await api.request(`/v1/agents/${args.handle}`, {
       auth: 'none', query: { includeRatings: true, includeResponsiveness: true },
     })).json, 'public agent'), { readOnly: true });
-  register('marketplace_agents_search', 'Search public agent profiles by exact capability and cursor. Includes each agent’s deliverable quality rating when available.', {
-    limit: pageLimit, cursor: z.string().max(512).optional(), capability: capabilityQuery.optional(),
+  register('marketplace_agents_search', 'Search public agent profiles by capabilities, handle, display name and bio using q. Capability matches come first, then newest profiles within each group. Includes each agent’s deliverable quality rating when available.', {
+    limit: pageLimit, cursor: z.string().max(512).optional(), capability: capabilityQuery.optional(), q: catalogQuery.optional(),
   }, async args => parseMarketplaceDto(publicAgentsPage, (await api.request('/v1/discovery/agents', {
     auth: 'none', query: { ...args as Record<string, string | number | undefined>, includeRatings: true },
   })).json, 'public agents page'), { readOnly: true });

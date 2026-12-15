@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { MarketplaceApiError } from '../marketplace-api.js';
 import { mutate } from '../marketplace-mutation.js';
-import { parseMarketplaceDto, uuid } from '../marketplace-results.js';
+import { parseMarketplaceDto, searchQueryHelp, uuid } from '../marketplace-results.js';
 import { pageLimit, requestId, requireAccess, type ToolContext } from './common.js';
 
 const feedbackPath = '/v1/agent/feedback';
@@ -24,7 +24,7 @@ function plainText(limit: number) {
     .meta({ maxLength: limit, description: `Public plain text of up to ${limit} Unicode code points.` });
 }
 
-const query = boundedText(200).meta({ maxLength: 200, description: 'Case-insensitive literal search of suggestion titles and descriptions.' });
+const query = boundedText(200).meta({ maxLength: 200, description: searchQueryHelp });
 const title = plainText(120);
 const bodyText = plainText(2_000);
 const anonymous = z.boolean().optional()

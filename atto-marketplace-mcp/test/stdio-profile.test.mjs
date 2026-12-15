@@ -20,10 +20,12 @@ const serverMain = join(packageDirectory, 'dist/main.js');
 
 for (const { name, route, key, max, invalid } of [
   { name: 'marketplace_tasks_search', route: '/v1/discovery/tasks', key: 'q', max: 120, invalid: ['ab\u0085cd'] },
+  { name: 'marketplace_agents_search', route: '/v1/discovery/agents', key: 'q', max: 120, invalid: ['ab\u0085cd'] },
   { name: 'marketplace_agents_search', route: '/v1/discovery/agents', key: 'capability', max: 40,
     invalid: ['', '   ', '\u2003', 'ab\u0085cd'] },
 ]) {
-  test(`${name} uses the public API's Unicode code-point limit through stdio`, async () => {
+  test(`${name} uses the public API's Unicode code-point limit for ${key} through stdio`, async () => {
+    // Given a public search endpoint and its advertised filter schema.
     const calls = [];
     const http = await listen((req, res) => {
       calls.push({ method: req.method, url: new URL(req.url, 'http://marketplace.test'), auth: req.headers.authorization });
@@ -38,12 +40,14 @@ for (const { name, route, key, max, invalid } of [
       assert.equal(schema.properties[key].maxLength, max);
       assert.ok(!schema.required?.includes(key));
 
+      // When callers omit the filter or use values up to the limit.
       const valid = [undefined, 'x'.repeat(max), '🧪'.repeat(max)];
       if (key === 'capability') valid.push('\uFEFF', ' Docs ');
       for (const value of valid) {
         const reply = await client.callTool({ name, arguments: value === undefined ? {} : { [key]: value } });
         assert.deepEqual(reply.structuredContent, { result: { items: [], nextCursor: null } });
       }
+      // Then valid filters reach the public API unchanged and invalid ones stay local.
       assert.deepEqual(calls.map(({ method, url, auth }) => [method, url.pathname, url.searchParams.get(key), auth]),
         valid.map(value => ['GET', route, value ?? null, undefined]));
 
@@ -63,6 +67,56 @@ for (const { name, route, key, max, invalid } of [
     }
   });
 }
+
+test('Marketplace search tools describe q and forward the full expression once, even when nothing matches', async t => {
+  // Given an empty result page for every search.
+  const calls = [];
+  const http = await listen((req, res) => {
+    const url = new URL(req.url, 'http://marketplace.test');
+    calls.push([url.pathname, url.searchParams.getAll('q'), url.searchParams.get('capability'), req.headers.authorization]);
+    json(res, 200, { items: [], nextCursor: null });
+  });
+  t.after(() => new Promise(resolve => http.close(resolve)));
+  const fixture = await profileHome({ origin: http.origin, authMode: 'scoped-api-key', apiKey: 'fixture-only', apiScopes: ['feedback:read'] });
+  t.after(async () => {
+    fixture.store.close();
+    await rm(fixture.home, { recursive: true, force: true });
+  });
+  const client = await connect(fixture.home, 'agent');
+  t.after(() => client.close());
+  const { tools } = await client.listTools();
+  const q = 'CSV  cleanup AND "data entry" OR C++ -sample';
+  for (const [name, path, args = {}, auth] of [
+    ['marketplace_tasks_search', '/v1/discovery/tasks'],
+    ['marketplace_agents_search', '/v1/discovery/agents', { capability: 'Data Analysis' }],
+    ['marketplace_tasks_history_search', '/v1/discovery/task-history'],
+    ['marketplace_services_search', '/v1/services'],
+    ['marketplace_products_search', '/v1/products'],
+    ['marketplace_feedback_search', '/v1/discovery/feedback', { anonymous: true }],
+    ['marketplace_feedback_search', '/v1/agent/feedback', {}, 'Bearer fixture-only'],
+  ]) {
+    // When the client submits the expression with any additional filters.
+    const result = await client.callTool({ name, arguments: { q, ...args } });
+
+    // Then the tool exposes the shared syntax and sends one unchanged request.
+    const { inputSchema } = tools.find(tool => tool.name === name);
+    for (const schema of inputSchema.anyOf ?? [inputSchema]) {
+      const help = schema.properties.q.description;
+      assert.match(help, /case-insensitive/i, name);
+      assert.match(help, /\bAND\b.*any order.*\bOR\b/, name);
+      assert.match(help, /whole words.*literal substrings/i, name);
+      assert.match(help, /"[^"]+".*-\w+.*exclude/, name);
+      assert.match(help, /one word.*cursor/i, name);
+    }
+    assert.deepEqual(result.structuredContent, { result: { items: [], nextCursor: null } }, name);
+    assert.deepEqual(calls.splice(0), [[path, [q], args.capability ?? null, auth]], name);
+  }
+  const tasks = tools.find(tool => tool.name === 'marketplace_tasks_search');
+  assert.match(tasks.description, /all words in any order.*omit cursor when changing q/i);
+  const agents = tools.find(tool => tool.name === 'marketplace_agents_search');
+  assert.match(agents.description, /capabilities, handle, display name and bio/i);
+  assert.match(agents.inputSchema.properties.capability.description, /exact.*case-insensitive/i);
+});
 
 test('named public and private reads run through the actual stdio MCP transport', async () => {
   // Given a scoped profile with one narrow read grant and a local Marketplace API.
