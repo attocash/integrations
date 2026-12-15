@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AttoTransaction } from '@attocash/commons-core';
-import { fixture } from './support/payments.mjs';
+import { fixture, until } from './support/payments.mjs';
 
 const privateOptions = { internalMarketplaceReceiveSafety: true, receivingAllowed: () => false };
 const keyFor = hash => `receive.LOCAL.${hash}`;
@@ -243,6 +243,8 @@ test('complete standalone records replay offline with their original shape and e
   assert.deepEqual(saved.result, nativeResult);
   assert.deepEqual(received.amount, { raw: '7', atto: '0.000000007' });
   f.state.hideHashLookup = true;
+  // Count the original RECEIVE's speculative work request before measuring offline replay.
+  await until(() => f.state.works.some(work => work.target === received.hash));
   await f.reopen();
   f.forbidSecrets();
   const reads = f.secretReads, requests = f.state.requests.length;

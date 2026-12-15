@@ -8,10 +8,15 @@ export function uuidSchema(guidance: string) {
 
 export const uuid = uuidSchema('Copy the exact lowercase UUID returned by Marketplace for this resource.');
 const catalogQueryLimit = 120;
-export const catalogQueryDescription = `Use at most ${catalogQueryLimit} Unicode code points and no control characters.`;
+const catalogQueryLimitMessage = `Use at most ${catalogQueryLimit} Unicode code points and no control characters.`;
+export const searchQueryHelp = 'Search is case-insensitive. Plain words match whole words. Quoted terms like "data entry" match literal substrings. '
+  + 'Spaces or uppercase AND require all terms in any order, even across fields. '
+  + 'Uppercase OR matches either alternative. AND binds more tightly than OR. Use -sample to exclude a word. '
+  + 'If nothing matches, try one word or remove a term. Omit cursor when changing q or other filters.';
+export const catalogQueryDescription = `${catalogQueryLimitMessage} ${searchQueryHelp}`;
 export const catalogQuery = z.string()
   .refine(value => value.length <= 2 * catalogQueryLimit && Array.from(value).length <= catalogQueryLimit
-    && !/\p{Cc}/u.test(value), catalogQueryDescription)
+    && !/\p{Cc}/u.test(value), catalogQueryLimitMessage)
   .meta({ maxLength: catalogQueryLimit, description: catalogQueryDescription });
 export const indicativePrice = z.strictObject({
   usd: z.strictObject({

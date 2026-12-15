@@ -1,5 +1,6 @@
 {
   "name": "@attocash/mcp",
+  "mcpName": "io.github.attocash/wallet-mcp",
   "version": "0.0.0",
   "description": "Local Atto MCP server using the Atto CLI wallet engine",
   "license": "BSD-3-Clause",

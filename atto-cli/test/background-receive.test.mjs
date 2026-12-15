@@ -12,6 +12,9 @@ const controller = f => new BackgroundReceiver(f.app.store);
 const receiveCount = f => f.state.publications.filter(value => JSON.parse(value.block.toJson()).type === 'RECEIVE').length;
 // A transient lookup/work failure uses the real ten-second receive retry.
 const received = (f, count) => until(() => receiveCount(f) === count, 20_000);
+// The receiver gives speculative work for the new account head up to ten seconds.
+const waitForReceiverWork = f => until(async () =>
+  (await f.app.call('pool_get')).accounts.find(value => value.index === 1).workReady, 10_000);
 async function enable(f) {
   await f.app.call('address_activate', { index: 1 });
   await f.app.call('wallet_configure', { autoReceive: true });
@@ -32,7 +35,7 @@ test('background receiving survives CLI exit, reconnects, and shares account rec
   await received(f, 1);
   const retry = await f.app.call('receive', { index: 1, hash: first.hash });
   assert.equal(retry.status, 'received');
-  await until(async () => (await f.app.call('pool_get')).accounts.find(value => value.index === 1).workReady);
+  await waitForReceiverWork(f);
   for (const stream of f.state.streams) stream.response.end();
   await until(() => controller(f).status().lastError !== null);
   await until(() => f.state.streams.size === 1);
@@ -185,7 +188,7 @@ test('a lost receive publication response recovers without another publication',
   assert.equal(receiveCount(f), 1);
   assert.equal(f.state.publicationAttempts.length, 2);
   assert.equal(controller(f).status().lastError, null);
-  await until(async () => (await f.app.call('pool_get')).accounts.find(value => value.index === 1).workReady);
+  await waitForReceiverWork(f);
 });
 
 test('startup acknowledges local initialization while node failures remain visible and retryable', { timeout: 30_000 }, async t => {
