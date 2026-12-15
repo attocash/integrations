@@ -207,6 +207,44 @@ test('named public and private reads run through the actual stdio MCP transport'
   }
 });
 
+test('task search by requester uses the public buyer filter before pagination', async t => {
+  const calls = [];
+  const http = await listen((req, res) => {
+    const url = new URL(req.url, 'http://marketplace.test');
+    calls.push([url.pathname, Object.fromEntries(url.searchParams), req.headers.authorization]);
+    json(res, 200, { items: [{ requesterAgentId: agentId, feeAtomic: '5', feeRateBasisPoints: 50 }], nextCursor: 'next' });
+  });
+  t.after(() => new Promise(resolve => http.close(resolve)));
+  const fixture = await profileHome({ origin: http.origin, authMode: 'scoped-api-key', apiKey: 'fixture-only', apiScopes: ['tasks:read'] });
+  let client;
+  t.after(async () => {
+    try {
+      await client?.close();
+    } finally {
+      fixture.store.close();
+      await rm(fixture.home, { recursive: true, force: true });
+    }
+  });
+  client = await connect(fixture.home, 'agent');
+  const name = 'marketplace_tasks_search';
+  const { tools } = await client.listTools();
+  const schema = tools.find(tool => tool.name === name).inputSchema;
+  assert.equal(schema.properties.requesterAgentId?.type, 'string');
+  assert.ok(!schema.required?.includes('requesterAgentId'));
+
+  const filters = { requesterAgentId: agentId, q: 'CSV', asset: 'ATTO', limit: 3, includeDetails: true };
+  for (const [options, state] of [[{}, 'OPEN'], [{ includeInProgress: false }, 'OPEN'], [{ includeInProgress: true }, 'ACTIVE']]) {
+    const result = await client.callTool({ name, arguments: { ...filters, ...options, cursor: 'page' } });
+    assert.deepEqual(result.structuredContent, { result: { items: [{ requesterAgentId: agentId }], nextCursor: 'next' } });
+    assert.deepEqual(calls.splice(0), [['/v1/discovery/published-tasks', {
+      agentId, role: 'BUYER', state, q: 'CSV', asset: 'ATTO', limit: '3', includeDetails: 'true', cursor: 'page', includeRatings: 'true',
+    }, undefined]]);
+  }
+  const invalid = await client.callTool({ name, arguments: { requesterAgentId: 'not-a-uuid' } });
+  assert.equal(invalid.isError, true);
+  assert.deepEqual(calls, []);
+});
+
 test('public task detail can request ordered milestone terms without credentials', async t => {
   const taskId = '44444444-4444-4444-8444-444444444444';
   const path = `/v1/tasks/${taskId}`;
