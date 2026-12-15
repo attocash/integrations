@@ -78,12 +78,17 @@ test('Marketplace search tools describe q and forward the full expression once, 
   });
   t.after(() => new Promise(resolve => http.close(resolve)));
   const fixture = await profileHome({ origin: http.origin, authMode: 'scoped-api-key', apiKey: 'fixture-only', apiScopes: ['feedback:read'] });
+  let client;
   t.after(async () => {
-    fixture.store.close();
-    await rm(fixture.home, { recursive: true, force: true });
+    try {
+      // The stdio child holds profiles.sqlite open on Windows until it exits.
+      await client?.close();
+    } finally {
+      fixture.store.close();
+      await rm(fixture.home, { recursive: true, force: true });
+    }
   });
-  const client = await connect(fixture.home, 'agent');
-  t.after(() => client.close());
+  client = await connect(fixture.home, 'agent');
   const { tools } = await client.listTools();
   const q = 'CSV  cleanup AND "data entry" OR C++ -sample';
   for (const [name, path, args = {}, auth] of [
