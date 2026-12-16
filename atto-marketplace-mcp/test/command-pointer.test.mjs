@@ -30,8 +30,12 @@ test('PowerShell literals double typographic single quotes, which also close a s
 });
 
 test('terminal literals preserve private path arguments through the current shell', () => {
-  // Given paths with spaces, apostrophes, and ampersands with and without adjacent spaces.
-  const paths = [String.raw`C:\Users\O'Brien\Marketplace & $(literal)`, String.raw`C:\Users\O'Brien&Wallet\request.json`];
+  // Given paths with spaces, ASCII and typographic apostrophes, and ampersands with and without adjacent spaces.
+  const paths = [
+    String.raw`C:\Users\O'Brien\Marketplace & $(literal)`,
+    String.raw`C:\Users\O'Brien&Wallet\request.json`,
+    'C:\\Users\\O\u2019Brien\\Marketplace \u2018a\u201a\u201b',
+  ];
   const command = `${process.platform === 'win32' ? '& ' : ''}${shellQuote(process.execPath)} -e ${shellQuote('process.stdout.write(JSON.stringify(process.argv.slice(1)))')} ${paths.map(path => shellQuote(path)).join(' ')}`;
   // When the recommended shell passes those literals to an ordinary Node process.
   const stdout = process.platform === 'win32'
