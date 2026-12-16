@@ -18,6 +18,17 @@ test('terminal remediation quotes spaces, apostrophes and literal command syntax
   assert.equal(posix, String.raw`'C:\Users\O'\''Brien\Marketplace & $(literal)'`);
 });
 
+test('PowerShell literals double typographic single quotes, which also close a single-quoted string', () => {
+  // Given a Windows home whose user name is typed with a right single quotation mark.
+  const path = 'C:\\Users\\O\u2019Brien\\Marketplace \u2018a\u201a\u201b';
+  // When a local approval command is rendered for PowerShell or a POSIX shell.
+  const windows = shellQuote(path, 'win32');
+  const posix = shellQuote(path, 'linux');
+  // Then PowerShell doubles each of U+2018..U+201B like an apostrophe, and POSIX needs no change.
+  assert.equal(windows, '\'C:\\Users\\O\u2019\u2019Brien\\Marketplace \u2018\u2018a\u201a\u201a\u201b\u201b\'');
+  assert.equal(posix, `'${path}'`);
+});
+
 test('terminal literals preserve private path arguments through the current shell', () => {
   // Given paths with spaces, apostrophes, and ampersands with and without adjacent spaces.
   const paths = [String.raw`C:\Users\O'Brien\Marketplace & $(literal)`, String.raw`C:\Users\O'Brien&Wallet\request.json`];
