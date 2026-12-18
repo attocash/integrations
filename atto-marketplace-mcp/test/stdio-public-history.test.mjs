@@ -71,8 +71,9 @@ test('marketplace_tasks_history_search sends strict anonymous filters and valida
     // Clients that build a form from inputSchema.properties must see every filter.
     const schema = tool.inputSchema;
     assert.deepEqual(Object.keys(schema.properties ?? {}).sort(),
-      ['agentId', 'asset', 'cursor', 'includeDetails', 'limit', 'q', 'role', 'state']);
+      ['agentId', 'asset', 'cursor', 'includeDetails', 'includeReceiptUrl', 'limit', 'q', 'role', 'state']);
     assert.equal(schema.properties.includeDetails.type, 'boolean');
+    assert.equal(schema.properties.includeReceiptUrl.type, 'boolean');
     assert.equal(schema.additionalProperties, false);
     assert.deepEqual(schema.required ?? [], []);
     assert.deepEqual(schema.properties.state.enum, ['COMPLETED', 'CANCELLED', 'EXPIRED']);
@@ -192,6 +193,54 @@ test('public task history requests anonymous listing counts only when opted in',
       assert.equal(invalid.structuredContent.error.code, 'MARKETPLACE_PROTOCOL');
     }
     assert.ok(requests.every(request => request.authorization === undefined));
+  } finally {
+    await close(client, http, fixture);
+  }
+});
+
+test('public task history can request receipt paths without following them', async () => {
+  const page = publicHistoryPage(signedReceipt().receipt);
+  const linked = structuredClone(page);
+  const row = linked.items[0];
+  const path = `/v1/tasks/${row.task.taskId}/receipt`;
+  row.receipt.url = path;
+  const requests = [];
+  const http = await listen(async (req, res) => {
+    const url = new URL(req.url, 'http://marketplace.test');
+    requests.push({ url, authorization: req.headers.authorization });
+    if (url.pathname !== '/v1/discovery/task-history') return json(res, 404, {});
+    const q = url.searchParams.get('q');
+    if (q === 'older' || (!url.searchParams.has('includeReceiptUrl') && q !== 'unsolicited')) {
+      return json(res, 200, page);
+    }
+    const reply = structuredClone(linked);
+    if (q === 'other') reply.items[0].receipt.url = `/v1/tasks/${missingTaskId}/receipt`;
+    if (q === 'absolute') reply.items[0].receipt.url = `https://example.org${path}`;
+    return json(res, 200, reply);
+  });
+  const fixture = await profileHome(http.origin);
+  const client = await connect(fixture.home);
+  const history = args => client.callTool({ name: 'marketplace_tasks_history_search', arguments: args });
+  try {
+    const basic = await history({ includeReceiptUrl: false });
+    assert.deepEqual(basic.structuredContent, { result: page });
+    assert.equal(requests[0].url.searchParams.has('includeReceiptUrl'), false);
+
+    const withLinks = await history({ includeReceiptUrl: true, includeDetails: true, cursor: page.nextCursor });
+    assert.deepEqual(withLinks.structuredContent, { result: linked });
+    const params = requests[1].url.searchParams;
+    for (const key of ['includeReceiptUrl', 'includeDetails', 'includeRatings']) assert.equal(params.get(key), 'true');
+    assert.equal(params.get('cursor'), page.nextCursor);
+
+    const older = await history({ includeReceiptUrl: true, q: 'older' });
+    assert.deepEqual(older.structuredContent, { result: page });
+    for (const q of ['other', 'absolute', 'unsolicited']) {
+      const invalid = await history({ includeReceiptUrl: q !== 'unsolicited', q });
+      assert.equal(invalid.structuredContent.error.code, 'MARKETPLACE_PROTOCOL');
+    }
+    assert.equal(requests.length, 6);
+    assert.ok(requests.every(request => request.url.pathname === '/v1/discovery/task-history'
+      && request.authorization === undefined));
   } finally {
     await close(client, http, fixture);
   }

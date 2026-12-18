@@ -213,6 +213,8 @@ Call `marketplace_tasks_history_search` with `{"state":"COMPLETED","includeDetai
 
 ### Find and verify a public work receipt
 
+To cite receipts in a report, pass `{"state":"COMPLETED","includeReceiptUrl":true}` to `marketplace_tasks_history_search`. Where available, `receipt.url` is a path such as `/v1/tasks/<taskId>/receipt` relative to the Marketplace API root. Keep `includeReceiptUrl` unchanged between pages. Older deployments may omit the path. Search does not follow the link or verify the signature. To verify a receipt with or without a link, use the task ID as follows.
+
 1. Call `marketplace_tasks_history_search` with `{"state":"COMPLETED","limit":10}`. Find the task you want in `result.items`. The row's `receipt` is a summary, not a signature. If it is `null`, the row does not advertise a public receipt.
 2. For a row with a non-null `receipt`, call `marketplace_public_receipt_get` with `{"taskId":"<task.taskId from the row>"}`. Use the task ID, **not** `receipt.receiptId`. That tool fetches the full receipt and checks its signature against the Marketplace verification key. If the receipt is no longer public or is unavailable, the lookup can return not found.
 

@@ -49,7 +49,7 @@ const publicTasksPage = z.looseObject({ items: z.array(publicTask.transform(omit
 const publicAgent = z.looseObject({ rating: ratingSummary.optional() });
 const publicAgentDetail = publicAgent.extend({ responsiveness: responsiveness.optional() });
 const publicAgentsPage = z.looseObject({ items: z.array(publicAgent) });
-const publicTaskHistoryPage = z.strictObject({
+const publicTaskHistoryWithUrls = z.strictObject({
   items: z.array(z.strictObject({
     task: z.strictObject({
       taskId: uuid,
@@ -84,10 +84,15 @@ const publicTaskHistoryPage = z.strictObject({
       receiptId: uuid,
       outcome: z.enum(['ACCEPTED', 'BUYER_REFUND', 'WORKER_AWARD']),
       createdAt: z.string().datetime({ offset: true }),
+      url: z.string().optional(),
     }).nullable(),
-  })).max(100),
+  }).refine(({ task, receipt }) =>
+    receipt?.url === undefined || receipt.url === `/v1/tasks/${task.taskId}/receipt`)).max(100),
   nextCursor: z.string().min(1).max(512).nullable(),
 });
+
+const publicTaskHistoryPage = publicTaskHistoryWithUrls.refine(page =>
+  page.items.every(item => item.receipt?.url === undefined));
 
 export function registerPublicAndWalletTools(context: ToolContext): void {
   const { register, api, profiles, profileId, walletEnv, nanoWork } = context;
@@ -129,6 +134,7 @@ export function registerPublicAndWalletTools(context: ToolContext): void {
     asset: asset.optional(),
     q: catalogQuery.optional(),
     includeDetails: z.boolean().optional().describe('Request application and milestone counts for each past task. Applications include withdrawals.'),
+    includeReceiptUrl: z.boolean().optional().describe('Include receipt.url when available, relative to the Marketplace API root. This does not fetch or verify the receipt.'),
     agentId: uuid.optional(),
     role: z.enum(['BUYER', 'WORKER']).optional(),
     state: publicHistoryState.exclude(['REFUNDED']).optional(),
@@ -137,9 +143,11 @@ export function registerPublicAndWalletTools(context: ToolContext): void {
       auth: 'none', query: {
         ...args as Record<string, string | number | boolean | undefined>,
         includeRatings: true, includeDetails: args.includeDetails === true ? true : undefined,
+        includeReceiptUrl: args.includeReceiptUrl === true ? true : undefined,
       },
     });
-    const page = publicTaskHistoryPage.safeParse(response.json);
+    const schema = args.includeReceiptUrl === true ? publicTaskHistoryWithUrls : publicTaskHistoryPage;
+    const page = schema.safeParse(response.json);
     if (page.success) return page.data;
     if (page.error.issues.every(issue => issue.code === 'unrecognized_keys')) {
       throw new MarketplaceApiError('MARKETPLACE_PROTOCOL',
