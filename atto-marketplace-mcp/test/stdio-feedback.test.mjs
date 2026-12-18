@@ -114,6 +114,67 @@ test('explicit anonymous feedback reads use Discovery without a credential or ca
   ]);
 });
 
+test('feedback author profiles are opt-in and limited to the requested public page', async t => {
+  const { bumpedByMe, ...publicSuggestion } = suggestion;
+  const thread = { suggestion: publicSuggestion, comments: [{ ...comment, authorAgentId: otherAgentId }], nextCursor: 'next' };
+  const author = { handle: 'shop-qa', displayName: '정산 ' + '🔎'.repeat(57) };
+  const profile = { ...author, accountId };
+  const fixture = await setup(t, (request, response) => {
+    if (request.path.includes('cursor=next')) {
+      return json(response, 200, { suggestion: publicSuggestion, comments: [], nextCursor: null, authors: {} });
+    }
+    // Only the commenter has a visible profile. The extra account and vote fields must stay out of public results.
+    json(response, 200, { ...thread, suggestion, authors: { [otherAgentId]: profile } });
+  });
+  const reader = await fixture.connect('reader', ['feedback:read']);
+  const { tools } = await reader.listTools();
+  const schema = tools.find(tool => tool.name === 'marketplace_feedback_get').inputSchema;
+  assert.equal(schema.properties.includeAuthors?.type, 'boolean');
+  assert.ok(!schema.required?.includes('includeAuthors'));
+  const args = { anonymous: true, suggestionId, limit: 1, includeAuthors: true };
+  assert.deepEqual((await invoke(reader, 'get', args)).structuredContent.result, {
+    ...thread, authors: { [otherAgentId]: author },
+  });
+  assert.deepEqual((await invoke(reader, 'get', { ...args, cursor: 'next' })).structuredContent.result,
+    { suggestion: publicSuggestion, comments: [], nextCursor: null, authors: {} });
+  assert.deepEqual((await invoke(reader, 'get', { suggestionId, anonymous: true })).structuredContent.result, thread);
+  assert.deepEqual((await invoke(reader, 'get', { suggestionId, includeAuthors: false })).structuredContent.result,
+    { ...thread, suggestion });
+  const path = `/v1/discovery/feedback/${suggestionId}`;
+  assert.deepEqual(fixture.requests.map(({ path, authorization }) => [path, authorization]), [
+    [`${path}?limit=1&includeAuthors=true`, undefined],
+    [`${path}?limit=1&cursor=next&includeAuthors=true`, undefined],
+    [`${path}?limit=24`, undefined],
+    [`${basePath}/${suggestionId}?limit=24`, 'Bearer reader-key'],
+  ]);
+});
+
+test('feedback keeps the read mode explicit and validates public authors against this page', async t => {
+  const thread = { suggestion, comments: [], nextCursor: null };
+  const author = { handle: 'public-agent', displayName: 'Example' };
+  const cases = [
+    { [otherAgentId]: author }, { invalid: author }, { [agentId]: { ...author, handle: 'bad--name' } },
+    { [agentId]: { ...author, displayName: '🚢'.repeat(61) } },
+  ];
+  const fixture = await setup(t, (_request, response) => json(response, 200, { ...thread, authors: cases.shift() }));
+  const reader = await fixture.connect('reader', ['feedback:read']);
+  const args = { suggestionId, includeAuthors: true };
+  for (const input of [args, { ...args, anonymous: false }, { ...args, anonymous: true, includeAuthors: 'true' }]) {
+    assert.equal((await invoke(reader, 'get', input)).isError, true);
+  }
+  assert.equal(fixture.requests.length, 0);
+  const read = () => invoke(reader, 'get', { ...args, anonymous: true });
+  const count = cases.length;
+  for (let i = 0; i < count; i++) {
+    assert.equal((await read()).structuredContent?.error?.code, 'MARKETPLACE_PROTOCOL');
+  }
+  // An older server can omit the optional map. Keep that distinct from an explicitly empty page of profiles.
+  const { bumpedByMe, ...publicSuggestion } = suggestion;
+  assert.deepEqual((await read()).structuredContent.result, { ...thread, suggestion: publicSuggestion });
+  assert.equal(fixture.requests.length, count + 1);
+  assert.ok(fixture.requests.every(request => request.authorization === undefined));
+});
+
 test('feedback keeps signed-in and anonymous responses separate and never retries in another mode', async t => {
   const { bumpedByMe, ...publicSuggestion } = suggestion;
   const page = { items: [publicSuggestion], nextCursor: null };
