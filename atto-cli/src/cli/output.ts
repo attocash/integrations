@@ -48,6 +48,20 @@ function transactionSummary(value: Record<string, unknown>): Record<string, unkn
   }).filter(([, value]) => value !== undefined));
 }
 
+function accountSummary(account: Record<string, unknown>) {
+  return {
+    ...transactionSummary(account),
+    lastTransactionHash: account.lastTransactionHash,
+    ...(account.lastTransactionTimestamp !== undefined ? { lastTransactionTimestamp: account.lastTransactionTimestamp } : {}),
+  };
+}
+
+function watchSummary(data: unknown): unknown {
+  if (!record(data)) return data;
+  if (data.type === 'gap') return { type: data.type, reason: data.reason, replayable: data.replayable };
+  return 'lastTransactionHash' in data ? accountSummary(data) : transactionSummary(data);
+}
+
 function inline(value: unknown, literalKeys: boolean): string | undefined {
   if (value === null || value === undefined) return 'None';
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';
@@ -179,11 +193,11 @@ function formatUnlabeledHumanResult(result: unknown, operation?: string): string
     if (operation === 'account_get') {
       if (Array.isArray(result.accounts)) {
         return fields({ accounts: result.accounts.map(value => record(value) && record(value.account)
-          ? { ...transactionSummary(value.account), address: value.address, lastTransactionHash: value.account.lastTransactionHash }
+          ? { ...accountSummary(value.account), address: value.address }
           : { address: record(value) ? value.address : undefined, status: 'Account is not open on the network' }) }).join('\n') + '\n';
       }
       if (!record(result.account)) return 'Account is not open on the network. Receiving funds opens an account.\n';
-      return fields({ ...transactionSummary(result.account), lastTransactionHash: result.account.lastTransactionHash }).join('\n') + '\n';
+      return fields(accountSummary(result.account)).join('\n') + '\n';
     }
     if (operation === 'receipt_get') {
       return fields(result).join('\n') + '\n' + (result.state === 'UNKNOWN'
@@ -207,7 +221,7 @@ function formatUnlabeledHumanResult(result: unknown, operation?: string): string
     }
     if (operation === 'watch_read' && Array.isArray(result.events)) {
       return fields({ ...result, events: result.events.map(event => record(event)
-        ? { ...event, data: record(event.data) ? transactionSummary(event.data) : event.data } : event) }).join('\n') + '\n';
+        ? { ...event, data: watchSummary(event.data) } : event) }).join('\n') + '\n';
     }
     if (operation === 'receive_all' && Array.isArray(result.results)) {
       return `Received ${result.results.length} payment${result.results.length === 1 ? '' : 's'}.\n`
