@@ -32,6 +32,7 @@ export interface RequestOptions {
   requiredBrowserGrant?: string;
   allowStatus?: number[];
   responseLimitBytes?: number | undefined;
+  responseOverflowError?: MarketplaceApiError | undefined;
 }
 
 export interface StreamRequestOptions {
@@ -188,7 +189,8 @@ export class MarketplaceApiClient {
       ? new MarketplaceApiError('PUBLIC_HISTORY_PAGE_TOO_LARGE',
         'The public history page exceeds the supported response size. Retry the same filters and cursor with limit:1, then continue using the returned cursor.',
         undefined, { recovery: { action: 'retry-page', scope: 'current-filters', limit: 1 } })
-      : undefined, response.ok ? options.responseLimitBytes : undefined);
+      : response.status === 200 ? options.responseOverflowError : undefined,
+      response.ok ? options.responseLimitBytes : undefined);
     let json: unknown = null;
     if (text.length > 0) {
       try { json = JSON.parse(text); }
