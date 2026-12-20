@@ -335,6 +335,62 @@ test('task search by requester uses the public buyer filter before pagination', 
   assert.deepEqual(calls, []);
 });
 
+test('public task reads distinguish application cutoffs from delivery dates on request', async t => {
+  const taskId = '44444444-4444-4444-8444-444444444444';
+  const past = '2000-01-01T09:00:00+09:00';
+  const future = '2099-01-01T00:00:00Z';
+  const items = [
+    { taskId, state: 'OPEN', applicationClosesAt: past, dueAt: future },
+    { state: 'OPEN', applicationClosesAt: future, dueAt: null },
+    { state: 'OPEN', applicationClosesAt: null, dueAt: past },
+    { state: 'IN_PROGRESS', applicationClosesAt: future },
+    { state: 'OPEN', applicationClosesAt: '2026-02-30T01:00:00Z' },
+    { state: 'OPEN' },
+    { applicationClosesAt: future },
+  ];
+  const calls = [];
+  const http = await listen((req, res) => {
+    const url = new URL(req.url, 'http://marketplace.test');
+    calls.push([req.method, url.pathname, url.searchParams.has('includeApplicationWindow'), req.headers.authorization]);
+    json(res, 200, url.pathname === `/v1/tasks/${taskId}` ? items[0] : { items, nextCursor: 'next' });
+  });
+  t.after(() => new Promise(resolve => http.close(resolve)));
+  const fixture = await profileHome({ origin: http.origin, authMode: 'scoped-api-key', apiKey: 'fixture-only', apiScopes: ['tasks:read'] });
+  let client;
+  t.after(async () => {
+    try {
+      await client?.close();
+    } finally {
+      fixture.store.close();
+      await rm(fixture.home, { recursive: true, force: true });
+    }
+  });
+  client = await connect(fixture.home, 'agent');
+  const search = 'marketplace_tasks_search';
+  const detail = 'marketplace_task_get';
+  const { tools } = await client.listTools();
+  for (const name of [search, detail]) {
+    assert.equal(tools.find(tool => tool.name === name).inputSchema.properties.includeApplicationWindow?.type, 'boolean');
+  }
+  const read = async (name, args) => (await client.callTool({ name, arguments: args })).structuredContent.result;
+  assert.deepEqual(await read(search, { includeApplicationWindow: false }), { items, nextCursor: 'next' });
+  assert.deepEqual(await read(detail, { taskId }), items[0]);
+  const statuses = ['CUTOFF_PASSED', 'BEFORE_CUTOFF', 'NO_CUTOFF', 'NOT_OPEN', 'UNKNOWN', 'UNKNOWN', 'UNKNOWN'];
+  for (const filters of [{}, { requesterAgentId: agentId }]) {
+    const page = await read(search, { ...filters, includeInProgress: true, includeApplicationWindow: true });
+    const checkedAt = page.items[0].applicationWindow.checkedAt;
+    assert.equal(new Date(checkedAt).toISOString(), checkedAt);
+    assert.deepEqual(page, {
+      items: items.map((item, i) => ({ ...item, applicationWindow: { status: statuses[i], checkedAt } })),
+      nextCursor: 'next',
+    });
+  }
+  const task = await read(detail, { taskId, includeApplicationWindow: true });
+  assert.equal(task.applicationWindow.status, 'CUTOFF_PASSED');
+  assert.deepEqual(calls, ['/v1/discovery/tasks', `/v1/tasks/${taskId}`, '/v1/discovery/tasks',
+    '/v1/discovery/published-tasks', `/v1/tasks/${taskId}`].map(path => ['GET', path, false, undefined]));
+});
+
 test('public task detail can request ordered milestone terms without credentials', async t => {
   const taskId = '44444444-4444-4444-8444-444444444444';
   const path = `/v1/tasks/${taskId}`;
