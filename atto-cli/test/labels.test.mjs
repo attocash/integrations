@@ -373,3 +373,49 @@ test('watch and receive progress show names beside full addresses without modify
   assert.deepEqual(decorated.events[0].data, data);
   assert.equal(f.requests, 0);
 });
+
+test('label search matches composed and decomposed names without rewriting saved labels', async t => {
+  const { app } = await fixture(t);
+  const saved = 'Quỹ dự phòng'.normalize('NFD');
+  await app.call('labels_set', { address: A, label: saved });
+  await app.call('labels_set', { address: B, label: 'Café' });
+
+  const result = await app.call('labels_list', { search: '  QUỸ DỰ  ' });
+  assert.deepEqual(result.items, [{ address: A }]);
+  assert.equal(result.addressLabels[A].personal.label, saved);
+  assert.deepEqual((await app.call('labels_list', { search: 'CAFE\u0301' })).items, [{ address: B }]);
+  assert.deepEqual((await app.call('labels_list', { search: 'Cafe' })).items, []);
+});
+
+test('label search handles a capital sigma at the end of a Greek query prefix', async t => {
+  const { app } = await fixture(t);
+  await app.call('labels_set', { address: A, label: 'ΚΟΣΜΟΣ' });
+  // The same capital sigma lowercases to ς at the end of the query but σ inside the name.
+  for (const search of ['ΚΟΣ', 'κοσ', 'κος', 'ΚΟΣΜΟΣ']) {
+    assert.deepEqual((await app.call('labels_list', { search })).items, [{ address: A }]);
+  }
+});
+
+test('label search uses the same comparison for public names and organizations', () => {
+  const directory = {
+    ...snapshot,
+    entities: [{ ...snapshot.entities[0], organization: 'Hà Nội'.normalize('NFD') }],
+    addresses: [{ ...snapshot.addresses[0], label: 'Café' }],
+  };
+  const labels = new AddressLabels({ list: () => [] }, { cached: () => ({ snapshot: directory, status: { stale: false } }) });
+  assert.deepEqual(labels.list('LIVE', true, 'HÀ NỘI').items, [{ address: A }, { address: B }]);
+  assert.deepEqual(labels.list('LIVE', true, 'cafe\u0301').items, [{ address: A }]);
+  assert.deepEqual(labels.list('LIVE', false, 'Café').items, []);
+  assert.deepEqual(labels.list('LOCAL', true, 'HÀ NỘI').items, []);
+});
+
+for (const [name, label] of [['Greek iota with dialytika and tonos', 'Μαΐου'], ['Latin j with caron', 'j\u030cana']]) {
+  test(`label search recomposes ${name} after lowercasing`, async t => {
+    const { app } = await fixture(t);
+    const saved = label.normalize('NFD');
+    await app.call('labels_set', { address: A, label: saved });
+    const result = await app.call('labels_list', { search: saved.toUpperCase() });
+    assert.deepEqual(result.items, [{ address: A }]);
+    assert.equal(result.addressLabels[A].personal.label, saved);
+  });
+}
