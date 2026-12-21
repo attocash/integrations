@@ -169,6 +169,39 @@ test('Human watch output keeps gaps, cursors, errors, and empty event state expl
   assert.doesNotMatch(output, /--cursor/);
 });
 
+test('Human account watches identify the same head as single and bulk account reads', () => {
+  const account = { height: '8', balance: '9007199254740993',
+    lastTransactionHash: 'ab'.repeat(32), lastTransactionTimestamp: 1704616009211 };
+  const page = { filter: { event: 'account' }, events: [{ cursor: 7, data: account }], nextCursor: 7 };
+  const original = structuredClone(page);
+
+  const watch = formatHumanResult(page, 'watch_read');
+  const single = formatHumanResult({ account }, 'account_get');
+  const bulk = formatHumanResult({ accounts: [{ address: 'atto://open', account }] }, 'account_get');
+
+  for (const output of [watch, single, bulk]) {
+    assert.ok(output.includes(`Last transaction hash: ${account.lastTransactionHash}`));
+    assert.match(output, /Last transaction timestamp: 1704616009211/);
+    assert.match(output, /9007199\.254740993 ATTO \(9007199254740993 RAW\)/);
+  }
+  assert.match(watch, /Next cursor: 7/);
+  assert.deepEqual(page, original);
+});
+
+test('Human watches report why a gap occurred beside the next network event', () => {
+  const page = { filter: { event: 'receivable' }, gapDetected: true, nextCursor: 9, events: [
+    { cursor: 8, data: { type: 'gap', reason: 'disconnected', replayable: false } },
+    { cursor: 9, data: { hash: 'c'.repeat(64), amount: '1000000001', work: 'omitted' } },
+  ] };
+
+  const output = formatHumanResult(page, 'watch_read');
+
+  assert.match(output, /Type: gap\s+Reason: disconnected\s+Replayable: No/);
+  assert.match(output, /Hash: c{64}/);
+  assert.match(output, /1\.000000001 ATTO \(1000000001 RAW\)/);
+  assert.doesNotMatch(output, /omitted|Last transaction/);
+});
+
 test('Human wallet status hides internal identifiers while retaining pending work and reset warnings', () => {
   // Given public wallet state containing both user-facing status and internal identifiers.
   const result = { initialized: true, resetPending: true,
