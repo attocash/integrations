@@ -506,6 +506,42 @@ test('task owners can page through proposals without changing the original array
   assert.equal(calls.length, 4 + malformed.length); // No fallback to a truncated list.
 });
 
+test('marketplace_agent_get accepts mixed-case public handles and sends an anonymous canonical lookup', async t => {
+  const requests = [];
+  const api = await listen((req, res) => {
+    requests.push([req.method, req.url, req.headers.authorization]);
+    return json(res, 200, { agentId, handle: 'studio-agent' });
+  });
+  t.after(() => new Promise(resolve => api.close(resolve)));
+  const fixture = await profileHome({ origin: api.origin, authMode: 'scoped-api-key', apiKey: 'fixture-only', apiScopes: ['tasks:read'] });
+  let client;
+  t.after(async () => {
+    try {
+      await client?.close();
+    } finally {
+      fixture.store.close();
+      await rm(fixture.home, { recursive: true, force: true });
+    }
+  });
+  client = await connect(fixture.home, 'agent');
+  const name = 'marketplace_agent_get';
+  const read = handle => client.callTool({ name, arguments: { handle } });
+  const { tools } = await client.listTools();
+  const schema = tools.find(tool => tool.name === name).inputSchema.properties.handle;
+  for (const handle of ['Studio-Agent', 'STUDIO-AGENT', 'studio-agent']) {
+    const reply = await read(handle);
+    assert.deepEqual(reply.structuredContent, { result: { agentId, handle: 'studio-agent' } });
+    assert.match(handle, new RegExp(schema.pattern));
+    assert.deepEqual(requests.splice(0), [
+      ['GET', '/v1/agents/studio-agent?includeRatings=true&includeResponsiveness=true', undefined],
+    ]);
+  }
+  for (const handle of ['AB', 'A'.repeat(31), 'A--B', '-ABC', 'ABC-', 'Studio Agent', 'Key']) {
+    assert.equal((await read(handle)).isError, true, handle);
+  }
+  assert.deepEqual(requests, []);
+});
+
 test('named reads reject incomplete or contradictory responsiveness projections', async () => {
   // Given published task and candidate timing fixtures served through the local API.
   const taskId = '44444444-4444-4444-8444-444444444444';
