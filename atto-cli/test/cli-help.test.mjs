@@ -192,6 +192,17 @@ test('Explicit help remains successful stdout output at every command level', as
   }
 });
 
+for (const [operation, key] of [['doctor', 'globalDirectory'], ['message_verify', 'signature'], ['history_list', 'fromHeight']]) {
+  test(`Operation help preserves the ${key} property of ${operation}`, async t => {
+    const f = await fixture(t);
+    const result = await f.run(['operations', operation]);
+
+    assert.equal(result.code, 0);
+    assert.match(result.stdout, new RegExp(`^    ${key}:$`, 'm'));
+    await f.assertNoProfile();
+  });
+}
+
 test('Every command has a description and an example, and removed commands have no aliases', async t => {
   // Given the real command hierarchy, discovered from each group's own help.
   const f = await fixture(t);

@@ -75,7 +75,8 @@ function fields(value: unknown, indent = '', literalKeys = false): string[] {
   return Object.entries(object).flatMap(([key, value]) => {
     // Serialized journal blocks are recovery/debugging data available in --json.
     if (!literalKeys && ['blockJson', 'signature', 'work', 'addressLabels', 'globalDirectory'].includes(key)) return [];
-    const literal = literalKeys || key === 'metadata';
+    // Schema properties are input names, including fields omitted from normal results.
+    const literal = literalKeys || key === 'metadata' || key === 'inputSchema';
     // Core monetary fields use RAW unless they include units or an ATTO/RAW pair.
     const raw = ['amount', 'balance', 'previousBalance'].includes(key) && typeof value !== 'object' && !Object.hasOwn(object, 'unit');
     const name = literalKeys ? text(key) : label(key);
