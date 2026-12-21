@@ -78,6 +78,83 @@ test('persistent checkpoints acknowledge delivered pages and replay unread event
   assert.deepEqual(restarted.read(second.id).events.map(value => value.data.height), ['2', '3']);
 });
 
+test('a slower watch cannot rewind a shared checkpoint on restart', async t => {
+  const persisted = new Map();
+  const checkpoints = { get: key => persisted.get(key), set: (key, value) => persisted.set(key, value) };
+  const requested = [];
+  const { manager, reader } = await fixture(t, (req, res) => {
+    const from = Number(new URL(req.url, 'http://localhost').searchParams.get('fromHeight'));
+    requested.push(from);
+    res.end([1, 2, 3].filter(height => height >= from).map(height => entry(key, height)).join('\n') + '\n');
+  }, {}, checkpoints);
+  const filter = { event: 'entry', addresses: [address], toHeight: '3' };
+  const fast = manager.start(filter);
+  const slow = manager.start(filter);
+  await until(() => manager.list().every(watch => watch.status === 'completed'));
+  const all = manager.read(fast.id);
+  const first = manager.read(slow.id, 0, 1);
+  assert.equal(persisted.size, 0);
+  manager.read(fast.id, all.nextCursor);
+  const rest = manager.read(slow.id, first.nextCursor);
+  assert.deepEqual(rest.events.map(event => event.data.height), ['2', '3']);
+  await manager.close();
+
+  const restarted = new WatchManager(reader, checkpoints);
+  t.after(() => restarted.close());
+  const resumed = restarted.start(filter);
+  await until(() => restarted.read(resumed.id).status === 'completed');
+  assert.deepEqual(requested, [1, 1], 'the entire range was already acknowledged');
+  assert.equal(restarted.read(resumed.id).events.length, 0);
+});
+
+test('overlapping watches keep acknowledgements for independent addresses', async t => {
+  let stored;
+  let transactions = 0;
+  const checkpoints = {
+    get: () => stored,
+    set: (_, value) => { stored = value; },
+    transaction: fn => { transactions++; return fn(); },
+  };
+  const requests = [];
+  const { manager } = await fixture(t, (req, res) => {
+    requests.push({ publicKey: req.url.split('/')[2], res });
+  }, {}, checkpoints);
+  const filter = { event: 'entry', addresses: [address, otherAddress] };
+  const first = manager.start(filter);
+  await until(() => requests.length === 2);
+  const second = manager.start(filter);
+  await until(() => requests.length === 4);
+  requests.slice(0, 2).find(r => r.publicKey === key).res.write(entry(key, 1) + '\n');
+  requests.slice(2).find(r => r.publicKey === otherKey).res.write(entry(otherKey, 1) + '\n');
+  await until(() => manager.read(first.id).latestCursor === 1 && manager.read(second.id).latestCursor === 1);
+  manager.read(first.id, 1);
+  manager.read(second.id, 1);
+  assert.deepEqual(stored, { [address]: '1', [otherAddress]: '1' });
+  assert.equal(transactions, 2);
+});
+
+test('retrying an acknowledgement after a failed write merges only valid heights for the filter', async t => {
+  let stored;
+  let fail = true;
+  const checkpoints = {
+    get: () => stored,
+    set: (_, value) => {
+      if (fail) throw new Error('write failed');
+      stored = value;
+    },
+  };
+  const { manager } = await fixture(t, (req, res) => {
+    if (req.url.split('/')[2] === key) res.write(entry(key, 1) + '\n');
+  }, {}, checkpoints);
+  const watch = manager.start({ event: 'entry', addresses: [address, otherAddress] });
+  await until(() => manager.read(watch.id).latestCursor === 1);
+  assert.throws(() => manager.read(watch.id, 1), /write failed/);
+  fail = false;
+  stored = { [address]: 'bad', [otherAddress]: '18446744073709551616', unrelated: '9' };
+  manager.read(watch.id, 1);
+  assert.deepEqual(stored, { [address]: '1' });
+});
+
 test('watch retention bounds memory and reports event gaps with a usable next cursor', async t => {
   const { manager } = await fixture(t, (_req, res) => {
     res.write(Array.from({ length: 5 }, (_, offset) => entry(key, offset + 1)).join('\n') + '\n');

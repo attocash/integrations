@@ -34,6 +34,13 @@ export function resultAddresses(value: unknown): string[] {
   return [...addresses];
 }
 
+// List filtering only. Keep stored names and exact destination lookup unchanged.
+// A query can end mid-word, where lowercasing Greek sigma depends on context.
+function searchKey(value: string): string {
+  // Lowercasing can leave combining marks that compose only after the case change.
+  return value.normalize('NFC').toLowerCase().replaceAll('ς', 'σ').normalize('NFC');
+}
+
 export class AddressLabels {
   constructor(private readonly personal: PersonalLabels, readonly global: GlobalDirectory) {}
   dictionary(network: NetworkName, addresses: string[]) {
@@ -61,10 +68,10 @@ export class AddressLabels {
       addresses.push(...(snapshot?.addresses.map(row => row.address) ?? []), ...(snapshot?.voters.map(row => row.address) ?? []));
     }
     const dictionary = this.dictionary(network, addresses);
-    const term = search?.trim().toLowerCase();
+    const term = searchKey(search?.trim() ?? '');
     const items = Object.entries(dictionary).filter(([address, labels]) => !term || [address, labels.personal?.label,
       ...labels.global.flatMap(row => [row.label, row.entity, row.entityInfo?.label, row.entityInfo?.organization])]
-      .some(value => value?.toLowerCase().includes(term))).map(([address]) => ({ address }));
+      .some(value => value !== undefined && searchKey(value).includes(term))).map(([address]) => ({ address }));
     return { network, items, addressLabels: Object.fromEntries(items.map(({ address }) => [address, dictionary[address]])), globalDirectory: this.status(network) };
   }
   decorate(result: unknown, network: NetworkName): unknown {

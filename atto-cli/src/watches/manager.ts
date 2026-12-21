@@ -3,7 +3,11 @@ import { AttoError, errorResult } from '../domain/errors.js';
 import { eventPosition, isReplayable, NodeReader, normalizeFilter, publicModel } from '../network/reader.js';
 import type { StreamFilter } from '../wallet/types.js';
 
-interface Checkpoints { get<T>(key: string): T | undefined; set(key: string, value: unknown): void }
+interface Checkpoints {
+  get<T>(key: string): T | undefined;
+  set(key: string, value: unknown): void;
+  transaction?<T>(fn: () => T): T;
+}
 interface WatchOptions { backoffMs?: number; maxBackoffMs?: number; retention?: number; maxWatches?: number }
 interface QueuedEvent { cursor: number; data: unknown; position?: { address: string; height: string }; gap?: boolean }
 interface WatchError { code: string; message: string; address?: string }
@@ -62,12 +66,7 @@ export class WatchManager {
     }
     const filter = normalizeFilter(input);
     const checkpointKey = `watch:${createHash('sha256').update(JSON.stringify([this.reader.settings.nodeUrl, this.reader.settings.network, filter])).digest('hex')}`;
-    const stored = isReplayable(filter) ? this.checkpoints?.get<Record<string, string>>(checkpointKey) : undefined;
-    const acknowledged: Record<string, string> = {};
-    for (const address of filter.addresses ?? []) {
-      const value = stored?.[address];
-      if (typeof value === 'string' && /^\d+$/.test(value) && BigInt(value) < 18446744073709551616n) acknowledged[address] = value;
-    }
+    const acknowledged = this.savedHeights(filter, checkpointKey);
     const watch: Watch = {
       id: randomUUID(), filter, status: 'running', createdAt: new Date().toISOString(), reconnects: 0,
       retryWaits: 0, streamErrors: new Map(),
@@ -91,16 +90,19 @@ export class WatchManager {
     }
     // A supplied cursor acknowledges a prior page. Saving on arrival would lose unread
     // events when a process exits between receiving an event and returning its page.
-    let checkpointChanged = false;
+    let acknowledged: Record<string, string> | undefined;
     for (const event of watch.events) {
       if (event.cursor > cursor) break;
       const position = event.position;
-      if (position && BigInt(position.height) > BigInt(watch.acknowledged[position.address] ?? '0')) {
-        watch.acknowledged[position.address] = position.height;
-        checkpointChanged = true;
+      if (position && BigInt(position.height) > BigInt((acknowledged ?? watch.acknowledged)[position.address] ?? '0')) {
+        acknowledged ??= { ...watch.acknowledged };
+        acknowledged[position.address] = position.height;
       }
     }
-    if (checkpointChanged) this.checkpoints?.set(watch.checkpointKey, { ...watch.acknowledged });
+    if (acknowledged) {
+      this.saveHeights(watch, acknowledged);
+      watch.acknowledged = acknowledged;
+    }
     const page = watch.events.filter(event => event.cursor > cursor).slice(0, limit);
     const oldestCursor = watch.events[0]?.cursor ?? watch.sequence + 1;
     return {
@@ -126,6 +128,35 @@ export class WatchManager {
     this.closed = true;
     await Promise.all([...this.watches.keys()].map(id => this.stop(id)));
     this.watches.clear();
+  }
+
+  private savedHeights(filter: StreamFilter, checkpointKey: string): Record<string, string> {
+    const stored = isReplayable(filter) ? this.checkpoints?.get<Record<string, string>>(checkpointKey) : undefined;
+    const heights: Record<string, string> = {};
+    for (const address of filter.addresses ?? []) {
+      const value = stored?.[address];
+      if (typeof value === 'string' && /^\d+$/.test(value) && BigInt(value) < 18446744073709551616n) heights[address] = value;
+    }
+    return heights;
+  }
+
+  private saveHeights(watch: Watch, acknowledged: Record<string, string>): void {
+    const store = this.checkpoints;
+    if (!store) return;
+    // Watches sharing a filter can acknowledge pages at different speeds.
+    // Merge their persisted heights without advancing another live cursor.
+    const merge = () => {
+      const heights = this.savedHeights(watch.filter, watch.checkpointKey);
+      let changed = false;
+      for (const [address, height] of Object.entries(acknowledged)) {
+        if (BigInt(height) <= BigInt(heights[address] ?? '0')) continue;
+        heights[address] = height;
+        changed = true;
+      }
+      if (changed) store.set(watch.checkpointKey, heights);
+    };
+    if (store.transaction) store.transaction(merge);
+    else merge();
   }
 
   private get(id: string): Watch {
