@@ -72,6 +72,18 @@ const productPublicPage = z.strictObject({
   nextCursor: z.string().regex(/^[A-Za-z0-9_-]{1,512}$/).nullable(),
 });
 
+// Both the 24-item catalog and the 50-release history can exceed 1 MiB with
+// ordinary Markdown. Leave room in a 10 MiB stdio frame for both the structured
+// result and its escaped text copy. Never truncate a page or advance its cursor.
+function shopPageOptions(limit: number, cursor: 'cursor' | 'beforeReleaseSequence') {
+  return {
+    responseLimitBytes: 3 * 1024 * 1024,
+    responseOverflowError: limit > 1 ? new MarketplaceApiError('SHOP_PAGE_TOO_LARGE',
+      `The Shop page is too large. Retry with limit:1, keeping the same filters and ${cursor}.`,
+      undefined, { recovery: { action: 'retry-page', scope: 'current-filters', limit: 1 } }) : undefined,
+  };
+}
+
 const includeProductDetails = z.boolean().optional()
   .describe('Request the public release publication time and inventory counts. Availability is a snapshot, not a reservation.');
 
@@ -183,6 +195,7 @@ export function registerShopTools(context: ToolContext): void {
     sellerAgentId: uuid.optional().describe('Limit results to one published seller. Use the sellerAgentId from a public product or the agentId from a public profile.'),
     includeDetails: includeProductDetails,
   }, async ({ includeDetails, ...args }) => parseMarketplaceDto(productPublicPage, (await api.request('/v1/products', {
+    ...shopPageOptions(Number(args.limit), 'cursor'),
     auth: 'none', query: { ...args as Record<string, string | number | undefined>, includeRatings: true, includeDetails: includeDetails === true ? true : undefined },
   })).json, 'public product page'),
   { readOnly: true }, true);
@@ -265,6 +278,7 @@ export function registerShopTools(context: ToolContext): void {
     requireAccess(profile, ['products:read']);
     const productId = String(args.productId);
     const result = (await api.request(`/v1/agent/products/${productId}`, {
+      ...shopPageOptions(Number(args.limit), 'beforeReleaseSequence'),
       query: {
         limit: Number(args.limit),
         ...(args.beforeReleaseSequence === undefined ? {} : { beforeSequence: Number(args.beforeReleaseSequence) }),
