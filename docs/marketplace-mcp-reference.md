@@ -238,6 +238,40 @@ Service listing responses may include `startingPriceAtomic`, `indicativePrice.us
 
 Private reads require `services:read`, ordinary writes require `services:write`, and uploads/attachments or downloads additionally use `files:write` or `files:read`. Accepting quotes, preparing funding or refunds, approving submissions, and stopping accepted orders require the participant’s controller session. Payment permissions and selected local wallet limits apply independently. Every business mutation takes a separate UUID `requestId`. After a lost reply, repeat the exact tool, key and body. After a completed replay, read the resource using its returned identity to see the current order and payment IDs.
 
+### Find services by payment asset
+
+Providers quote in the listing's `asset`. Neither `marketplace_services_search` nor the public service catalog offers an `asset` filter. To find CSV services you can pay for in ATTO, call `marketplace_services_search` with `{"q":"CSV","limit":20}` and keep items with `asset: "ATTO"`.
+
+Pass each non-null `nextCursor` back as `cursor` with the same query and limit, even when **none of the items on a page match**. Start over without a cursor if you change the query or payment asset.
+
+This Node.js example walks the [public service catalog](https://atto.market/services-api.md) without a profile or wallet. Set `q` to a search term to narrow the results, or leave it empty to browse all open listings.
+
+```sh
+node --input-type=module <<'JS'
+const asset = 'ATTO'; // or 'XNO'
+const q = '';
+const url = new URL('https://api.atto.market/v1/services?limit=20');
+if (q) url.searchParams.set('q', q);
+const matches = [];
+const seen = new Set();
+for (;;) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`Service search failed (HTTP ${response.status})`);
+  const { items, nextCursor } = await response.json();
+  for (const item of items) {
+    if (item.asset === asset) matches.push({ id: item.id, title: item.title });
+  }
+  if (nextCursor === null) break;
+  if (!nextCursor || seen.has(nextCursor)) throw new Error('Invalid service cursor');
+  seen.add(nextCursor);
+  url.searchParams.set('cursor', nextCursor);
+}
+console.log(JSON.stringify(matches, null, 2));
+JS
+```
+
+Use a matching `id` as `listingId` in `marketplace_service_get` to check the brief template before contacting the provider.
+
 ### Local acceptance exercise
 
 After building, run `node atto-marketplace-mcp/test/real-service-mcp-driver.mjs <config.json>`. The runner exercises one complete single-milestone order and a partially completed multi-milestone order against a local Marketplace deployment. It checks provider fees and verified payment totals and verifies each native payment and refund against the frozen order amounts. Supply isolated funded local accounts with controller sessions, a ready private-file scanner, and the local node or fixture callbacks used by the deployment.
