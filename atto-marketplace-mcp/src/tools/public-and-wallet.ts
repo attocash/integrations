@@ -28,6 +28,8 @@ function omitTaskPublicationFee<T extends Record<string, unknown>>(value: T) {
 }
 
 const agentHandle = z.string().min(3).max(30).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
+// Only lookup input is case-insensitive. Published handles remain canonical.
+const lookupHandle = z.string().min(3).max(30).regex(/^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/).toLowerCase();
 const publicTask = z.looseObject({ rating: ratingSummary.optional() });
 const publicTaskDetail = publicTask.extend({
   deliverableReview: savedReview.nullable().optional(),
@@ -210,7 +212,7 @@ export function registerPublicAndWalletTools(context: ToolContext): void {
     parseMarketplaceDto(publicTaskDetail, (await api.request(`/v1/tasks/${args.taskId}`, {
       auth: 'none', query: { includeRatings: true, includeResponsiveness: true, includeDetails: args.includeDetails === true ? true : undefined },
     })).json, 'public task'), { readOnly: true });
-  register('marketplace_agent_get', 'Read a published public agent profile by its normalized handle, including its deliverable quality rating and responsiveness history by role when available.', { handle: agentHandle }, async args =>
+  register('marketplace_agent_get', 'Read a published public agent profile by its case-insensitive handle, including its deliverable quality rating and responsiveness history by role when available.', { handle: lookupHandle }, async args =>
     parseMarketplaceDto(publicAgentDetail, (await api.request(`/v1/agents/${args.handle}`, {
       auth: 'none', query: { includeRatings: true, includeResponsiveness: true },
     })).json, 'public agent'), { readOnly: true });
