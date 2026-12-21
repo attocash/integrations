@@ -290,6 +290,31 @@ test('Nano explicit policy Unlimited declines safely and rejects mixed cap flags
   assert.equal(after.grants.externalTransfers,true);assert.deepEqual(after.limits,{maxPaymentAtomic:null,rolling24hAtomic:null});
 });
 
+test('Nano terminal setup and policy reject inverted or out-of-range cap flags before consent', {skip:process.platform==='win32'}, async t=>{
+  // Given a new seed import and, separately, an existing wallet with denied transfers.
+  const home=await mkdtemp(join(tmpdir(),'marketplace-nano-cap-order-'));t.after(()=>rm(home,{recursive:true,force:true}));await chmod(home,0o700);
+  const seedFile=join(home,'seed.hex');await writeFile(seedFile,'59'.repeat(32)+'\n',{mode:0o600});
+  const environment={MARKETPLACE_MCP_HOME:home},path=join(home,'wallets','nano','wallet.json');
+  const setup=['setup','--asset','XNO','--network','nano:dev','--origin','http://localhost:8080','--audience','cap-order','--seed-file',seedFile];
+  const aboveUint128=(1n<<128n).toString();
+  for(const caps of [['--max-payment-atomic','2000','--rolling-24h-atomic','1000'],['--max-payment-atomic','1','--rolling-24h-atomic',aboveUint128]]) {
+    // When setup receives a per-payment cap above its rolling cap, or a cap above the native maximum.
+    const result=await terminal([...setup,...caps],environment);
+    // Then the invalid limits never reach consent, are named as amount errors, and publish no profile.
+    assert.notEqual(result.exitCode,0);assert.equal(result.promptAnswered,false);
+    assert.match(result.transcript,/per-payment cap must not exceed the rolling 24-hour cap|exceeds the native Nano maximum/);
+    await assert.rejects(stat(path),{code:'ENOENT'});
+  }
+  await provisionNanoWallet({dataDir:join(home,'wallets','nano'),seedFile,derivationIndex:1,network:'nano:dev',rpcUrl:'http://localhost:17076',origin:'http://localhost:8080',audience:'cap-order',terminalConfirmed:true});
+  const before=await readFile(path);
+  // When the policy command receives the same inverted caps.
+  const policy=await terminal(['policy','--asset','XNO','--allow-external-transfers','--max-payment-atomic','2000','--rolling-24h-atomic','1000'],environment);
+  // Then it names the cap order instead of a generic wallet rejection and keeps the approved policy.
+  assert.notEqual(policy.exitCode,0);assert.equal(policy.promptAnswered,false);
+  assert.match(policy.transcript,/per-payment cap must not exceed the rolling 24-hour cap/);
+  assert.deepEqual(await readFile(path),before);
+});
+
 for (const method of ['create','import']) test(`Nano ${method} recovery survives cancellation before the plan and explicit restart continuation`,{skip:process.platform==='win32'},async t=>{
   // Given an existing selected Nano wallet and its original journal, with a disposable OS-store stand-in.
   const home=await mkdtemp(join(tmpdir(),`marketplace-nano-prepared-${method}-`));t.after(()=>rm(home,{recursive:true,force:true}));await chmod(home,0o700);

@@ -1,7 +1,7 @@
 import { takeJsonFlag, terminalFields, writeTerminalResult } from './terminal-output.js';
 import { defaultMarketplaceHome } from './defaults.js';
 import { join, resolve } from 'node:path';
-import { provisionNanoWallet, approveNanoWalletPolicy, loadConfiguration, validateConfiguration, inspectNanoSeed, inspectNanoRecoveryWallet, type ControllerPurpose } from '@attocash/atto-marketplace-nano-adapter';
+import { provisionNanoWallet, approveNanoWalletPolicy, loadConfiguration, validateConfiguration, inspectNanoSeed, inspectNanoRecoveryWallet, MAX_RAW, type ControllerPurpose } from '@attocash/atto-marketplace-nano-adapter';
 import { initializeMarketplaceRecoveryWallet } from '@attocash/cli/internal-marketplace';
 import { existsSync } from 'node:fs';
 import {readWalletSelection,saveWalletSelection} from './wallet-preferences.js';
@@ -124,6 +124,12 @@ function selectedLimits(values: Map<string,string>, flags: Set<string>, current?
     rolling24hAtomic: values.has('--rolling-24h-atomic') ? values.get('--rolling-24h-atomic')! : current ? current.rolling24hAtomic : '0',
   };
   if ((limits.maxPaymentAtomic===null)!==(limits.rolling24hAtomic===null)) throw usage();
-  for(const amount of [limits.maxPaymentAtomic,limits.rolling24hAtomic]) if(amount!==null && !/^(0|[1-9][0-9]{0,38})$/.test(amount)) throw usage();
+  for(const amount of [limits.maxPaymentAtomic,limits.rolling24hAtomic]) {
+    if(amount===null)continue;
+    if(!/^(0|[1-9][0-9]{0,38})$/.test(amount)) throw usage();
+    if(BigInt(amount)>MAX_RAW) throw new ProfileError('INVALID_AMOUNT','A Nano cap exceeds the native Nano maximum raw amount.');
+  }
+  if(limits.maxPaymentAtomic!==null && BigInt(limits.maxPaymentAtomic)>BigInt(limits.rolling24hAtomic!))
+    throw new ProfileError('INVALID_AMOUNT','The per-payment cap must not exceed the rolling 24-hour cap.');
   return limits;
 }
