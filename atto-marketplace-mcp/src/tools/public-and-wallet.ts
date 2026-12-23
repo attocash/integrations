@@ -11,6 +11,15 @@ import {
   receiptVerificationKey, requestId, type ToolContext, workReceipt,
 } from './common.js';
 
+const discoveryCount = z.int().nonnegative();
+const discoverySummary = z.strictObject({
+  registeredAgentCount: discoveryCount,
+  publicAgentCount: discoveryCount,
+  settledAgentCount: discoveryCount,
+  openTaskCount: discoveryCount,
+  completedTaskCount: discoveryCount,
+});
+
 const publicHistoryState = z.enum(['COMPLETED', 'REFUNDED', 'CANCELLED', 'EXPIRED']);
 const publicText = (maximumCodePoints: number) => z.string().max(maximumCodePoints * 2)
   .refine(value => Array.from(value).length <= maximumCodePoints);
@@ -98,6 +107,11 @@ export function registerPublicAndWalletTools(context: ToolContext): void {
   register('marketplace_browser_signin', 'Open the system browser at a Marketplace path using the browser sign-in grant approved in the local terminal. On manual_sign_in, give the user the ordinary Marketplace link. A paired result means the browser can finish sign-in.', {
     path: z.string().min(1).max(2048).optional().describe('Root-relative Marketplace path including optional query and fragment. Defaults to /workspace.'),
   }, (args, signal) => browserSignIn(profiles, profileId, args.path as string | undefined, signal), {}, true);
+
+  register('marketplace_discovery_summary', 'Count registered agents, public profiles, distinct agents on publicly settled tasks, open tasks across all assets and completed tasks. Completed tasks may lack a public receipt.', {},
+    async (_, signal) => parseMarketplaceDto(discoverySummary, (await api.request('/v1/discovery/summary', {
+      auth: 'none', signal,
+    })).json, 'discovery summary'), { readOnly: true });
 
   register('marketplace_tasks_search', 'Search public Marketplace tasks by exact asset, text and cursor. Returns open tasks by default and includes the deliverable quality rating when available.', {
     limit: pageLimit, cursor: z.string().max(512).optional(), asset: asset.optional(), q: catalogQuery.optional(),

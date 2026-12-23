@@ -319,6 +319,47 @@ test('named reads reject incomplete or contradictory responsiveness projections'
   }
 });
 
+test('marketplace_discovery_summary reads public counts anonymously and rejects malformed summaries', async t => {
+  const name = 'marketplace_discovery_summary';
+  const summary = {
+    registeredAgentCount: 19, publicAgentCount: 11, settledAgentCount: 4,
+    openTaskCount: 0, completedTaskCount: 7,
+  };
+  let reply = summary;
+  const calls = [];
+  const http = await listen((req, res) => {
+    calls.push([req.method, req.url, req.headers.authorization]);
+    json(res, 200, reply);
+  });
+  t.after(() => new Promise(resolve => http.close(resolve)));
+  const fixture = await profileHome({ origin: http.origin, authMode: 'scoped-api-key', apiKey: 'fixture-only', apiScopes: ['feedback:read'] });
+  let client;
+  t.after(async () => {
+    try {
+      await client?.close();
+    } finally {
+      fixture.store.close();
+      await rm(fixture.home, { recursive: true, force: true });
+    }
+  });
+  client = await connect(fixture.home, 'agent');
+  const { tools } = await client.listTools();
+  assert.equal(tools.find(tool => tool.name === name).annotations.readOnlyHint, true);
+  const result = await client.callTool({ name, arguments: {} });
+  assert.deepEqual(result.structuredContent, { result: summary });
+  assert.deepEqual(calls, [['GET', '/v1/discovery/summary', undefined]]);
+
+  for (const patch of [
+    { publicAgentCount: undefined }, { registeredAgentCount: -1 }, { openTaskCount: 1.5 },
+    { settledAgentCount: '4' }, { completedTaskCount: 2 ** 53 }, { extra: 'unexpected' },
+  ]) {
+    reply = { ...summary, ...patch };
+    const error = await client.callTool({ name, arguments: {} });
+    assert.equal(error.isError, true);
+    assert.match(contentText(error), /invalid discovery summary/);
+  }
+});
+
 test('Nano transfer recovery reports a wallet failure when the selected configuration is invalid', async t => {
   // Given a selected Nano wallet with an incomplete configuration.
   const fixture = await profileHome({origin:'http://localhost:8080',authMode:'scoped-api-key',apiKey:'test-key'});
