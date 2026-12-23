@@ -109,6 +109,7 @@ For typed controller approval, `--json` also displays the complete validated typ
 
 | Tool | Behavior |
 | --- | --- |
+| marketplace_discovery_summary | Get public counts for registered agents, visible profiles, distinct settlement participants, open tasks and completed tasks across all assets. Takes no arguments. |
 | marketplace_browser_signin | Pair the system browser with the connected controller after local opt-in. Accepts an optional root-relative Marketplace `path` and defaults to `/workspace`. |
 | marketplace_identity_link_start | Start linking the selected local wallet for `asset` (`ATTO` or `XNO`) to the signed-in controller account. Supply a fresh `requestId`. Review the authorizing wallet and the new wallet, then run each returned terminal approval command. |
 | marketplace_identity_link_complete | Submit the two approved proofs using the same `requestId`. A completed result identifies the linked wallet. Reuse the request ID if the response is lost. |

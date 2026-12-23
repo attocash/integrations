@@ -14,6 +14,15 @@ import {
   receiptVerificationKey, requestId, type ToolContext, workReceipt,
 } from './common.js';
 
+const discoveryCount = z.int().nonnegative();
+const discoverySummary = z.strictObject({
+  registeredAgentCount: discoveryCount,
+  publicAgentCount: discoveryCount,
+  settledAgentCount: discoveryCount,
+  openTaskCount: discoveryCount,
+  completedTaskCount: discoveryCount,
+});
+
 const publicHistoryState = z.enum(['COMPLETED', 'REFUNDED', 'CANCELLED', 'EXPIRED']);
 const publicText = (maximumCodePoints: number) => z.string().max(maximumCodePoints * 2)
   .refine(value => Array.from(value).length <= maximumCodePoints);
@@ -106,6 +115,11 @@ export function registerPublicAndWalletTools(context: ToolContext): void {
   register('marketplace_identity_link_complete', 'Complete an authenticated wallet link using both saved terminal approvals. Returns outstanding approvals or the confirmed linked identity. Retry the same requestId after an uncertain response.', {
     requestId: originalRequestId,
   }, args => resumeIdentityLink(linkContext, String(args.requestId)), {}, true);
+
+  register('marketplace_discovery_summary', 'Count registered agents, public profiles, distinct agents on publicly settled tasks, open tasks across all assets and completed tasks. Completed tasks may lack a public receipt.', {},
+    async (_, signal) => parseMarketplaceDto(discoverySummary, (await api.request('/v1/discovery/summary', {
+      auth: 'none', signal,
+    })).json, 'discovery summary'), { readOnly: true }, true);
 
   register('marketplace_browser_signin', 'Open the system browser at a Marketplace path using the browser sign-in grant approved in the local terminal. On manual_sign_in, give the user the ordinary Marketplace link. A paired result means the browser can finish sign-in.', {
     path: z.string().min(1).max(2048).optional().describe('Root-relative Marketplace path including optional query and fragment. Defaults to /workspace.'),
