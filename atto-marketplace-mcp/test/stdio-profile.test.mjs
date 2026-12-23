@@ -344,9 +344,13 @@ test('marketplace_discovery_summary reads public counts anonymously and rejects 
   });
   client = await connect(fixture.home, 'agent');
   const { tools } = await client.listTools();
-  assert.equal(tools.find(tool => tool.name === name).annotations.readOnlyHint, true);
+  const tool = tools.find(tool => tool.name === name);
+  assert.equal(tool.annotations.readOnlyHint, true);
+  assert.equal(tool.inputSchema.additionalProperties, false);
   const result = await client.callTool({ name, arguments: {} });
   assert.deepEqual(result.structuredContent, { result: summary });
+  const filtered = await client.callTool({ name, arguments: { asset: 'ATTO' } });
+  assert.equal(filtered.isError, true);
   assert.deepEqual(calls, [['GET', '/v1/discovery/summary', undefined]]);
 
   for (const patch of [
