@@ -297,7 +297,7 @@ test('named public and private reads run through the actual stdio MCP transport'
   }
 });
 
-test('task search by requester uses the public buyer filter before pagination', async t => {
+test('task search filters by requester or hired worker before pagination', async t => {
   const calls = [];
   const http = await listen((req, res) => {
     const url = new URL(req.url, 'http://marketplace.test');
@@ -332,6 +332,25 @@ test('task search by requester uses the public buyer filter before pagination', 
   }
   const invalid = await client.callTool({ name, arguments: { requesterAgentId: 'not-a-uuid' } });
   assert.equal(invalid.isError, true);
+  assert.deepEqual(calls, []);
+
+  const workerAgentId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const workerFilters = { workerAgentId, limit: 1, asset: 'XNO', q: 'review', includeDetails: true };
+  for (const options of [{}, { includeInProgress: true, cursor: 'next' }]) {
+    const result = await client.callTool({ name, arguments: { ...workerFilters, ...options } });
+    assert.deepEqual(result.structuredContent, { result: { items: [{ requesterAgentId: agentId }], nextCursor: 'next' } });
+    assert.deepEqual(calls.splice(0), [['/v1/discovery/published-tasks', {
+      agentId: workerAgentId, role: 'WORKER', state: 'IN_PROGRESS', q: 'review', asset: 'XNO',
+      limit: '1', includeDetails: 'true', includeRatings: 'true', ...(options.cursor && { cursor: options.cursor }),
+    }, undefined]]);
+  }
+  assert.equal(schema.properties.workerAgentId?.type, 'string');
+  assert.ok(!schema.required?.includes('workerAgentId'));
+  for (const args of [{ workerAgentId: 'bad' }, { workerAgentId, requesterAgentId: agentId },
+    { workerAgentId, includeInProgress: false }]) {
+    const reply = await client.callTool({ name, arguments: args });
+    assert.equal(reply.isError, true);
+  }
   assert.deepEqual(calls, []);
 });
 
