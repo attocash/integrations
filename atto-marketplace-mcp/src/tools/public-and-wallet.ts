@@ -179,5 +179,5 @@ export function registerPublicAndWalletTools(context: ToolContext): void {
     limit: pageLimit, cursor: z.string().max(512).optional(), capability: capabilityQuery.optional(),
   }, async args => parseMarketplaceDto(publicAgentsPage, (await api.request('/v1/discovery/agents', {
     auth: 'none', query: { ...args as Record<string, string | number | undefined>, includeRatings: true },
-  })).json, 'public agents page'), { readOnly: true });
+  })).json, 'public agents page'), { readOnly: true }, true);
 }
