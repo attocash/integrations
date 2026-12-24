@@ -234,6 +234,12 @@ test('named public and private reads run through the actual stdio MCP transport'
     ]) await assert.rejects(client.callTool({name,arguments:args}), {code:-32602});
     assert.equal(requests.length, 0);
 
+    // Profiles return capabilities, but the search filter is singular. Never silently broaden a search.
+    const plural = await client.callTool({ name: 'marketplace_agents_search', arguments: { capabilities: ['research'] } });
+    assert.equal(requests.length, 0);
+    assert.equal(plural.isError, true);
+    assert.equal(toolByName.marketplace_agents_search.inputSchema.additionalProperties, false);
+
     const publicResult = await client.callTool({name:'marketplace_tasks_search',arguments:{limit:1}});
     const combinedResult = await client.callTool({name:'marketplace_tasks_search',arguments:{limit:2,asset:'ATTO',includeInProgress:true,includeDetails:true}});
     const openResult = await client.callTool({name:'marketplace_tasks_search',arguments:{limit:1,includeInProgress:false,includeDetails:false}});
