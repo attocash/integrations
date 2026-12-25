@@ -11,8 +11,26 @@ const harness = join(import.meta.dirname, 'support/run-terminal.py');
 // Exercise both host EOF conventions with a real PTY and child on every POSIX
 // host: macOS returns empty bytes, while Linux normally raises EIO.
 const normalizeEof = `
-import errno, os, runpy, sys
+import errno, os, pty, runpy, sys
 helper, eof, request = sys.argv[1:]
+# Keep interpreter startup outside the short PTY deadline. Signal before the
+# transcript so the harness can drain it even on hosts that discard data at EOF.
+fork = pty.fork
+def fork_ready():
+    reader, writer = os.pipe()
+    child, master = fork()
+    if child == 0:
+        os.close(reader)
+        os.set_inheritable(writer, True)
+        os.environ["FIXTURE_READY_FD"] = str(writer)
+    else:
+        os.close(writer)
+        with os.fdopen(reader, "rb") as ready:
+            if ready.read(1) != b"1":
+                raise RuntimeError("Terminal fixture exited before startup")
+    return child, master
+pty.fork = fork_ready
+
 read = os.read
 def terminal_read(fd, size):
     try:
@@ -42,6 +60,8 @@ async function runTerminal(t, eof, { closeBeforeExit = false, delay = 0, timeout
 import os, sys, time
 with open(sys.argv[1], "w") as output:
     output.write(str(os.getpid()))
+with os.fdopen(int(os.environ["FIXTURE_READY_FD"]), "wb") as ready:
+    ready.write(b"1")
 print("terminal fixture complete", flush=True)
 if ${closeBeforeExit ? 'True' : 'False'}:
     for fd in (0, 1, 2):
