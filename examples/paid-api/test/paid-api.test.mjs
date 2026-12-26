@@ -47,7 +47,7 @@ async function shop(t, { payments = new Map(), ...settings } = {}) {
   }));
   const runs = [];
   const clock = { offset: 0 };
-  const orders = new PaidOrders({ nodeUrl: node.url, network: 'LOCAL', destination: seller, price: '0.001', lookupMs: 300,
+  const orders = new PaidOrders({ nodeUrl: node.url, network: 'LOCAL', destination: seller, price: '0.001',
     now: () => Date.now() + clock.offset, run: async input => { runs.push(input); return { roll: runs.length }; }, ...settings });
   t.after(() => orders.close());
   const url = await listen(t, createPaidServer(orders));
@@ -166,11 +166,13 @@ test('an unconfirmed payment or a failing node asks the buyer to repeat, not to 
   const { open, pay, redeem, node } = await shop(t);
   const order = await open();
   const { hash, body } = send(order);
-  for (const holdUnknown of [false, true]) {
-    node.holdUnknown = holdUnknown;
-    const reply = await redeem(order, hash);
-    assert.deepEqual([reply.status, reply.retryAfter, reply.body.error], [202, '5', 'payment_pending']);
-  }
+  const pending = reply => assert.deepEqual([reply.status, reply.retryAfter, reply.body.error], [202, '5', 'payment_pending']);
+  pending(await redeem(order, hash));
+  // Only this shop has a short deadline, because its node never answers. Elsewhere a slow machine must not look like an unpaid order.
+  const stalled = await shop(t, { lookupMs: 300 });
+  stalled.node.holdUnknown = true;
+  const held = await stalled.open();
+  pending(await stalled.redeem(held, send(held).hash));
   node.status = 502;
   const down = await redeem(order, hash);
   assert.deepEqual([down.status, down.retryAfter, down.body.error], [503, '30', 'node_unavailable']);
