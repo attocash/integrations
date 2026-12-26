@@ -95,6 +95,18 @@ test('a payment cannot be moved to another order', async t => {
   assert.equal(runs.length, 1);
 });
 
+test('two payments sent for one order at once: the first is kept and the other is refused', async t => {
+  const { orders, open, pay, runs } = await shop(t);
+  const order = await open();
+  const hashes = [pay(order), pay(order, { height: 3 })];
+  // Both lookups start before either payment is recorded.
+  const replies = await Promise.allSettled(hashes.map(hash => orders.redeem(order.id, hash)));
+  const refused = replies.findIndex(reply => reply.status === 'rejected');
+  assert.equal(replies[refused]?.reason.code, 'order_already_paid');
+  assert.equal(replies[1 - refused].value.receipt.hash, hashes[1 - refused]);
+  assert.equal(runs.length, 1);
+});
+
 test('an amount is reused only when no payment could fit both orders', async t => {
   const { orders, clock, open, pay, redeem } = await shop(t, { suffix: () => 1, lifetimeMs: 60_000 });
   const first = await open();
