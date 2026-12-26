@@ -38,11 +38,13 @@ export function createPaidServer(orders) {
 async function serveMcp(mcp, request, response, reply) {
   const chunks = [];
   let size = 0;
+  // Past the limit, keep reading but keep nothing. An answer sent before the body ends resets the connection
+  // of a client that is still sending, and the client never sees the 413.
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > MAX_BODY_BYTES) return reply(413, { error: 'body_too_large' }, { connection: 'close' });
-    chunks.push(chunk);
+    if (size <= MAX_BODY_BYTES) chunks.push(chunk);
   }
+  if (size > MAX_BODY_BYTES) return reply(413, { error: 'body_too_large' }, { connection: 'close' });
   const answer = await mcp.fetch(new Request(`http://localhost${request.url}`, {
     method: request.method, headers: request.headers, ...(chunks.length ? { body: Buffer.concat(chunks) } : {}),
   }));

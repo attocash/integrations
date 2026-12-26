@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -258,4 +259,16 @@ test('the MCP endpoint limits request size and leaves sessions to the SDK', asyn
   const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
   assert.equal((await fetch(`${url}/mcp`, { method: 'POST', headers, body: 'x'.repeat(70_000) })).status, 413);
   assert.equal((await fetch(`${url}/mcp`, { headers })).status, 405);
+
+  // A client that is still sending can read the refusal: the server answers once the body has ended.
+  const socket = connect(new URL(url).port, '127.0.0.1');
+  t.after(() => socket.destroy());
+  let answer = '';
+  socket.on('data', chunk => { answer += chunk; });
+  socket.write(`POST /mcp HTTP/1.1\r\nhost: 127.0.0.1\r\ncontent-length: 70000\r\n\r\n${'x'.repeat(66_000)}`);
+  await delay(100);
+  assert.equal(answer, '');
+  socket.write('x'.repeat(4_000));
+  await once(socket, 'close');
+  assert.match(answer, /^HTTP\/1\.1 413 /);
 });
