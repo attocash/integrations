@@ -335,6 +335,69 @@ test('task search by requester uses the public buyer filter before pagination', 
   assert.deepEqual(calls, []);
 });
 
+test('public task searches read long multilingual pages and give a bounded retry for larger ones', async t => {
+  // A single description can contain 20,000 code points. The default 24 rows can exceed 1 MiB.
+  const description = '한'.repeat(16_000);
+  // JSON examples fit the HTTP cap but expand when the text copy is escaped in the stdio reply.
+  const examples = {
+    description: JSON.stringify(Array(6000).fill('')),
+    deliverable: 'Return as CSV.',
+    acceptanceTerms: JSON.stringify(Array(2000).fill('')),
+  };
+  const page = (count, q) => ({
+    items: Array.from({ length: count }, (_, i) => ({
+      taskId: `44444444-4444-4444-8444-${String(i + 1).padStart(12, '0')}`,
+      ...(q === 'examples' ? examples : { description }),
+    })),
+    nextCursor: 'next',
+  });
+  assert.ok(Buffer.byteLength(JSON.stringify(page(24))) > 1_048_576);
+  assert.ok(Buffer.byteLength(JSON.stringify(page(100, 'examples'))) < 4 * 1024 * 1024);
+  const calls = [];
+  const http = await listen((req, res) => {
+    const { pathname, searchParams } = new URL(req.url, 'http://marketplace.test');
+    calls.push([pathname, searchParams.get('cursor'), searchParams.get('q'), req.headers.authorization]);
+    const q = searchParams.get('q');
+    json(res, q === 'error' ? 503 : 200, page(Number(searchParams.get('limit')), q));
+  });
+  t.after(() => new Promise(resolve => http.close(resolve)));
+  const fixture = await profileHome({ origin: http.origin, authMode: 'scoped-api-key', apiKey: 'fixture-only', apiScopes: ['tasks:read'] });
+  let client;
+  t.after(async () => {
+    await client?.close();
+    fixture.store.close();
+    await rm(fixture.home, { recursive: true, force: true });
+  });
+  client = await connect(fixture.home, 'agent');
+  const name = 'marketplace_tasks_search';
+  for (const [path, filter] of [
+    ['/v1/discovery/tasks', {}],
+    ['/v1/discovery/published-tasks', { requesterAgentId: agentId }],
+  ]) {
+    for (const [q, limit] of [['한', undefined], ['examples', 90]]) {
+      const args = { ...filter, cursor: 'opaque-cursor', q };
+      const normal = await client.callTool({ name, arguments: { ...args, limit } });
+      assert.equal(normal.isError, undefined);
+      assert.equal(normal.structuredContent.result.items.length, limit ?? 24);
+      assert.ok(normal.structuredContent.result.items.at(-1).description === (q === 'examples' ? examples.description : description));
+
+      const large = await client.callTool({ name, arguments: { ...args, limit: 100 } });
+      assert.equal(large.isError, true);
+      assert.equal(large.structuredContent.error.code, 'PUBLIC_TASK_PAGE_TOO_LARGE');
+      assert.deepEqual(large.structuredContent.error.details.recovery, { action: 'retry-page', scope: 'current-filters', limit: 1 });
+      assert.doesNotMatch(JSON.stringify(large), /opaque-cursor/);
+      const retry = await client.callTool({ name, arguments: { ...args, limit: 1 } });
+      assert.equal(retry.structuredContent.result.items.length, 1);
+      assert.equal(retry.structuredContent.result.nextCursor, 'next');
+      assert.deepEqual(calls.splice(0), Array.from({ length: 3 }, () => [path, args.cursor, q, undefined]));
+    }
+  }
+
+  // An error body on the same route must still hit the ordinary 1 MiB limit.
+  const error = await client.callTool({ name, arguments: { q: 'error' } });
+  assert.equal(error.structuredContent.error.code, 'MARKETPLACE_PROTOCOL');
+});
+
 test('public task detail can request ordered milestone terms without credentials', async t => {
   const taskId = '44444444-4444-4444-8444-444444444444';
   const path = `/v1/tasks/${taskId}`;

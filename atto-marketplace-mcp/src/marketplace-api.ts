@@ -9,6 +9,8 @@ const NANO_WORK_PATH = '/v1/agent/wallets/xno/work';
 const retryNanoWork = 'Retry the same request ID or incoming SEND hash.';
 const REQUEST_TIMEOUT_MS = 15_000;
 const RESPONSE_LIMIT_BYTES = 1_048_576;
+// Allow 24 briefs with 36,000 four-byte code points each, plus JSON and task metadata.
+const TASK_PAGE_LIMIT_BYTES = 4 * 1024 * 1024;
 const TOKEN_LIMIT = 8192;
 
 // Only join refreshes owned by this process and this exact persisted session.
@@ -45,6 +47,13 @@ export interface StreamRequestOptions {
 export class MarketplaceApiError extends Error {
   constructor(readonly code: string, message: string, readonly httpStatus?: number,
     readonly details?: Record<string, unknown>) { super(message); }
+}
+
+export function publicPageTooLarge(kind: 'task' | 'history'): MarketplaceApiError {
+  return new MarketplaceApiError(kind === 'task' ? 'PUBLIC_TASK_PAGE_TOO_LARGE' : 'PUBLIC_HISTORY_PAGE_TOO_LARGE',
+    `The public ${kind} page exceeds the supported response size. `
+      + 'Retry the same filters and cursor with limit:1, then continue using the returned cursor.',
+    undefined, { recovery: { action: 'retry-page', scope: 'current-filters', limit: 1 } });
 }
 
 export class MarketplaceApiClient {
@@ -182,13 +191,13 @@ export class MarketplaceApiClient {
         'Marketplace Nano work is temporarily unavailable. ' + retryNanoWork, response.status);
       throw new MarketplaceApiError('NANO_WORK_REJECTED', 'Marketplace rejected this Nano work request.', response.status);
     }
-    const publicHistoryPage = response.status === 200
-      && (options.method ?? 'GET') === 'GET' && url.pathname === '/v1/discovery/task-history';
-    const text = await readBounded(response, publicHistoryPage
-      ? new MarketplaceApiError('PUBLIC_HISTORY_PAGE_TOO_LARGE',
-        'The public history page exceeds the supported response size. Retry the same filters and cursor with limit:1, then continue using the returned cursor.',
-        undefined, { recovery: { action: 'retry-page', scope: 'current-filters', limit: 1 } })
-      : undefined, response.ok ? options.responseLimitBytes : undefined);
+    const successfulRead = response.status === 200 && (options.method ?? 'GET') === 'GET';
+    const taskPage = successfulRead
+      && (url.pathname === '/v1/discovery/tasks' || url.pathname === '/v1/discovery/published-tasks');
+    const historyPage = successfulRead && url.pathname === '/v1/discovery/task-history';
+    const overflow = taskPage || historyPage ? publicPageTooLarge(taskPage ? 'task' : 'history') : undefined;
+    const limit = options.responseLimitBytes ?? (taskPage ? TASK_PAGE_LIMIT_BYTES : undefined);
+    const text = await readBounded(response, overflow, response.ok ? limit : undefined);
     let json: unknown = null;
     if (text.length > 0) {
       try { json = JSON.parse(text); }
