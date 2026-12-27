@@ -133,10 +133,11 @@ test('full service listing and conversation pages can exceed the default HTTP re
 
   const oversize = {message:'x'.repeat(3 * originalResponseLimit)};
   f.queue.push({method:'GET',path:messagePath,authorization,response:oversize},
-    {method:'GET',path:'/v1/discovery/tasks?limit=25&includeRatings=true',response:oversize});
+    // Public agent search still uses the default 1 MiB cap.
+    {method:'GET',path:'/v1/discovery/agents?limit=25&includeRatings=true',response:{message:'x'.repeat(originalResponseLimit)}});
   for (const [name,args] of [
     ['service_messages_list',{serviceRequestId,limit:100}],
-    ['tasks_search',{limit:25}],
+    ['agents_search',{limit:25}],
   ]) {
     const result = await f.provider.callTool({name:'marketplace_' + name,arguments:args});
     assert.equal(result.structuredContent.error?.code,'MARKETPLACE_PROTOCOL');
