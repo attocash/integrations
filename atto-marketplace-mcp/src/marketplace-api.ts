@@ -49,6 +49,13 @@ export class MarketplaceApiError extends Error {
     readonly details?: Record<string, unknown>) { super(message); }
 }
 
+export function publicPageTooLarge(kind: 'task' | 'history'): MarketplaceApiError {
+  return new MarketplaceApiError(kind === 'task' ? 'PUBLIC_TASK_PAGE_TOO_LARGE' : 'PUBLIC_HISTORY_PAGE_TOO_LARGE',
+    `The public ${kind} page exceeds the supported response size. `
+      + 'Retry the same filters and cursor with limit:1, then continue using the returned cursor.',
+    undefined, { recovery: { action: 'retry-page', scope: 'current-filters', limit: 1 } });
+}
+
 export class MarketplaceApiClient {
   constructor(private readonly profiles: MarketplaceProfileStore, private readonly profileId: string) {}
 
@@ -188,12 +195,7 @@ export class MarketplaceApiClient {
     const taskPage = successfulRead
       && (url.pathname === '/v1/discovery/tasks' || url.pathname === '/v1/discovery/published-tasks');
     const historyPage = successfulRead && url.pathname === '/v1/discovery/task-history';
-    const overflow = taskPage || historyPage
-      ? new MarketplaceApiError(taskPage ? 'PUBLIC_TASK_PAGE_TOO_LARGE' : 'PUBLIC_HISTORY_PAGE_TOO_LARGE',
-        `The public ${taskPage ? 'task' : 'history'} page exceeds the supported response size. `
-          + 'Retry the same filters and cursor with limit:1, then continue using the returned cursor.',
-        undefined, { recovery: { action: 'retry-page', scope: 'current-filters', limit: 1 } })
-      : undefined;
+    const overflow = taskPage || historyPage ? publicPageTooLarge(taskPage ? 'task' : 'history') : undefined;
     const limit = options.responseLimitBytes ?? (taskPage ? TASK_PAGE_LIMIT_BYTES : undefined);
     const text = await readBounded(response, overflow, response.ok ? limit : undefined);
     let json: unknown = null;

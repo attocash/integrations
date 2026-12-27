@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { McpServer, type ServerContext } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { isProductionMarketplace } from './defaults.js';
-import { MarketplaceApiClient } from './marketplace-api.js';
+import { MarketplaceApiClient, publicPageTooLarge } from './marketplace-api.js';
 import { redact } from './marketplace-results.js';
 import { MarketplaceProfileStore } from './profile-store.js';
 import { registerServiceTools } from './services.js';
@@ -19,6 +19,9 @@ import { registerShopTools } from './tools/shop.js';
 import { registerWorkTools } from './tools/work.js';
 import { readWalletMetadata } from './wallet-preferences.js';
 import { walletEnvironmentFrom } from './wallet-home.js';
+
+// Leave 64 KiB of the SDK's 10 MiB stdio buffer for the JSON-RPC envelope and request ID.
+const TASK_SEARCH_REPLY_LIMIT_BYTES = 10 * 1024 * 1024 - 64 * 1024;
 
 const jsonOutput = (value: unknown, preserveCredentialId = false) => JSON.stringify(redact(value, preserveCredentialId));
 
@@ -52,10 +55,15 @@ export function createMarketplaceMcpServer(input: {
         const safeContent = hints.validatedPublicReceipt
           ? structuredContent
           : redact(structuredContent, hints.preserveCredentialId) as Record<string, unknown>;
-        return {
+        const reply = {
           content: [{ type: 'text' as const, text: hints.validatedPublicReceipt ? JSON.stringify(safeContent) : jsonOutput(safeContent, hints.preserveCredentialId) }],
           structuredContent: safeContent as Record<string, unknown>,
         };
+        // The text copy is escaped again when the reply is serialized alongside structuredContent.
+        if (name === 'marketplace_tasks_search' && Buffer.byteLength(JSON.stringify(reply)) > TASK_SEARCH_REPLY_LIMIT_BYTES) {
+          throw publicPageTooLarge('task');
+        }
+        return reply;
       } catch (error) {
         const structuredContent = { error: safeError(error) };
         return { content: [{ type: 'text' as const, text: JSON.stringify(structuredContent) }], structuredContent, isError: true };
