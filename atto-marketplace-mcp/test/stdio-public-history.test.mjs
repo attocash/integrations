@@ -378,7 +378,9 @@ test('marketplace_public_receipt_get verifies a receipt discovered in history wi
     const publicTool = catalog.tools.find((entry) => entry.name === 'marketplace_public_receipt_get');
     assert.ok(publicTool);
     assert.equal(publicTool.annotations.readOnlyHint, true);
-    assert.deepEqual(Object.keys(publicTool.inputSchema.properties), ['taskId']);
+    assert.deepEqual(Object.keys(publicTool.inputSchema.properties), ['taskId', 'summaryOnly']);
+    assert.equal(publicTool.inputSchema.properties.summaryOnly.type, 'boolean');
+    assert.deepEqual(publicTool.inputSchema.required, ['taskId']);
     assert.equal(publicTool.inputSchema.additionalProperties, false);
 
     const history = await client.callTool({
@@ -437,6 +439,52 @@ test('marketplace_public_receipt_get verifies a receipt discovered in history wi
     ]);
     assert.equal(requests.filter((request) => request.path === `/v1/receipts/keys/${key.version}`).length, 3);
     assert.equal(successfulReceiptReads, 2);
+  } finally {
+    await close(client, http, fixture);
+  }
+});
+
+test('public receipt summaries expose payment references only after full verification', async () => {
+  const { receipt, key } = signedReceipt(3, 500, 'XNO');
+  const requests = [];
+  let invalid = false;
+  const http = await listen(async (req, res) => {
+    requests.push([req.method, req.url, req.headers.authorization]);
+    if (req.url === '/v1/tasks/' + taskId + '/receipt') {
+      return json(res, 200, invalid ? { ...receipt, signatureBase64: Buffer.alloc(64).toString('base64') } : receipt);
+    }
+    if (req.url === '/v1/receipts/keys/' + key.version) return json(res, 200, key);
+    return json(res, 404, {});
+  });
+  const fixture = await profileHome(http.origin);
+  const client = await connect(fixture.home);
+  const get = summaryOnly => client.callTool({
+    name: 'marketplace_public_receipt_get', arguments: { taskId, summaryOnly },
+  });
+
+  try {
+    assert.equal((await get('true')).isError, true);
+    assert.equal(requests.length, 0);
+    assert.deepEqual((await get(false)).structuredContent.result, receipt);
+    const summary = await get(true);
+    const expected = {
+      taskId, receiptId: receipt.receiptId, contentSha256: receipt.contentSha256,
+      outcome: 'ACCEPTED', asset: 'XNO', grossAtomic: '100', settledAt: receipt.content.settledAt,
+      milestones: [{ amountAtomic: '100', paidTransactionHash: 'a'.repeat(64) }],
+      workerCreditVerified: false,
+    };
+    assert.deepEqual(summary.structuredContent, { result: expected });
+    assert.deepEqual(JSON.parse(contentText(summary)), { result: expected });
+
+    invalid = true;
+    const failed = await get(true);
+    assert.equal(failed.structuredContent.error.code, 'RECEIPT_INVALID');
+    assert.equal(JSON.stringify(failed).includes(receipt.contentSha256), false);
+    const pair = [
+      ['GET', '/v1/tasks/' + taskId + '/receipt', undefined],
+      ['GET', '/v1/receipts/keys/' + key.version, undefined],
+    ];
+    assert.deepEqual(requests, [...pair, ...pair, ...pair]);
   } finally {
     await close(client, http, fixture);
   }
