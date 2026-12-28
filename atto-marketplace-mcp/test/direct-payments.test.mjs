@@ -128,7 +128,7 @@ for (const retained of [false, true]) test(`invalid ${retained ? 'retained' : 'f
     posts.push(options.headers['PAYMENT-SIGNATURE']);
     return {status:402, headers:new Headers({'PAYMENT-REQUIRED':paymentRequired})};
   }};
-  await assert.rejects(payRequirement({api,profile,env:{},paymentId:id},native), error => {
+  await assert.rejects(payRequirement({api:payableApi(api),profile,env:{},paymentId:id},native), error => {
     const result = safeError(error);
     assert.equal(result.code, 'PAYMENT_PROTOCOL');
     assert.match(result.message, retained ? /saved x402 offer/i : /fresh x402 offer/i);
