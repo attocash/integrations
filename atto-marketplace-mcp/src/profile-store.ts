@@ -469,6 +469,19 @@ export class MarketplaceProfileStore {
     return { state: existing.state as 'PENDING' | 'COMPLETE', resultIdentity: existing.result_identity as string | null };
   }
 
+  purchasePaymentIds(profile: MarketplaceProfile, releaseId: string): string[] {
+    const rows = this.db.prepare(`SELECT DISTINCT json_extract(m.result_identity,'$.paymentRequirementId') AS paymentId
+      FROM mutations m JOIN profiles p ON p.id=m.profile_id
+      WHERE p.origin=? AND p.account_id=? AND m.state='COMPLETE' AND
+        ((m.operation='product-purchase' AND m.target=?) OR (m.operation='pricing-product_purchase' AND m.target=?))`)
+      .all(profile.origin, profile.accountId, releaseId, '/v2/agent/releases/' + releaseId + '/purchase');
+    return rows.flatMap(row => {
+      if (row.paymentId === null) return [];
+      assertUuid(String(row.paymentId), 'payment');
+      return [String(row.paymentId)];
+    });
+  }
+
   getMutationByRequestId(profileId: string, requestId: string): {
     operation: string; target: string; requestHash: string; state: 'PENDING' | 'COMPLETE'; resultIdentity: string | null;
   } | null {

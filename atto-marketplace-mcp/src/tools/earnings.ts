@@ -10,12 +10,12 @@ type Asset = EarningWallet['asset'];
 
 export function registerEarningTools(context: ToolContext): void {
   context.register('marketplace_earning_status',
-    'Check the destination for new work and local receiving access before applying. Optionally check one committed earning. VERIFIED proves a SEND. Only CREDITED proves wallet receipt. A running receiver does not prove connectivity. Never link a login or move funds for this check.',
-    { asset, work: workReference.optional() }, async (args, signal) => {
-      const asset = args.asset as Asset;
+    'Check the destination for new work and local receiving access before applying. For a committed earning, supply work alone to resolve its agreed currency. Supplying asset with work uses legacy pricing. VERIFIED proves a SEND. Only CREDITED proves wallet receipt. A running receiver does not prove connectivity. Never link a login or move funds for this check.',
+    { asset:asset.optional(), work: workReference.optional() }, async (args, signal) => {
+      const requested = args.asset as Asset | undefined;
       const work = args.work as z.infer<typeof workReference> | undefined;
-      const result = await readEarnings(context.api, context.profile, asset, work, signal);
-      const { network, address, source, earning } = result;
+      const result = await readEarnings(context.api, context.profile, requested, work, signal);
+      const { asset, network, address, source, earning } = result;
       const {selected, receiving: status, ready} = payoutReadiness(context, result);
       const current = {
         asset, network, address: address ?? null, source, status, wallet: selected?.info ?? null,
@@ -35,13 +35,13 @@ export function registerEarningTools(context: ToolContext): void {
       const recipient = selected?.wallet.address === earning.recipientAddress ? selected
         : localWallet(context, asset, earning.recipientAddress);
       const matches = recipient?.wallet.address === earning.recipientAddress && recipient.wallet.network === network;
-      const receipt = !earning.sendHash ? null : matches
+      const receipt = !earning.sendHash || !earning.amountAtomic ? null : matches
         ? await inspectEarningReceipt({ ...recipient.wallet, sendHash: earning.sendHash, amountAtomic: earning.amountAtomic })
         : { state: 'UNKNOWN' };
       return { ...current, earning: {
         ...earning, work, paymentStatus: earning.paymentStatus ?? null,
         wallet: matches ? recipient.info : null, receipt,
-        receiving: readiness(recipient, earning.recipientAddress, network, earning.amountAtomic),
+        receiving: readiness(recipient, earning.recipientAddress, network, earning.amountAtomic ?? undefined),
       } };
     }, { readOnly: true }, true);
 }

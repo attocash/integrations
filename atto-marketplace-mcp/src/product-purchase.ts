@@ -1,5 +1,8 @@
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import { z } from 'zod';
+import { isReceiptNetwork } from './asset-network.js';
+import { canonicalJson } from './canonical-json.js';
+import { paymentCurrencies, price, samePrice, type Price } from './pricing.js';
 import { MarketplaceApiError } from './marketplace-api.js';
 
 const uuid=z.string().uuid();
@@ -26,15 +29,36 @@ export const productReceipt=z.strictObject({receiptId:uuid,kind:z.enum(['PURCHAS
   contentSha256:hash,signatureBase64:z.string().min(1).max(128),keyVersion:z.string().min(1).max(64)});
 export type ProductReceipt=z.infer<typeof productReceipt>;
 
-export function verifyProductReceipt(receipt:ProductReceipt,key:{version:string;algorithm:string;publicKeyBase64:string},purchase:ProductPurchaseResult):void {
+export function verifyProductReceipt(receipt:ProductReceipt,key:{version:string;algorithm:string;publicKeyBase64:string},purchase:ProductPurchaseResult & {
+  price?: Price; paymentCurrency?: string; evidenceHash?: string | null | undefined; publicationId?: string;
+}):void {
   try {
     const kind=receipt.kind.toLowerCase();
     if(key.version!==receipt.keyVersion || key.algorithm!=='Ed25519') throw invalid();
     const bytes=decodeBase64(receipt.canonicalBase64,500000);
     const c=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)) as Record<string,string>;
+    const version = c.schema === `marketplace-product-${kind}-receipt-v3` ? 3 : 2;
+    if (version === 3) {
+      const listed = price.parse({currency:c.priceCurrency,amount:c.priceAmount});
+      const options = paymentCurrencies.parse(c.paymentCurrencies?.split(','));
+      const keys = ['schema','receiptId','keyVersion','purchaseId','productId','releaseId','releaseHash','manifestHash',
+        'buyerAgentId','sellerAgentId','asset','amountAtomic','outcome','network','transactionHash','senderAddress',
+        'recipientAddress','paymentRequirementId','settledAt','priceCurrency','priceAmount','paymentCurrencies',
+        'paymentCurrency','publicationId','evidenceHash'];
+      if (keys.length !== Object.keys(c).length || keys.some(k => !Object.hasOwn(c,k))
+        || canonicalJson(c) !== bytes.toString('utf8') || c.keyVersion !== receipt.keyVersion
+        || !purchase.price || !samePrice(listed,purchase.price) || c.publicationId !== purchase.publicationId
+        || !hash.safeParse(c.evidenceHash).success || c.evidenceHash !== purchase.evidenceHash
+        || c.paymentCurrency !== purchase.asset || purchase.paymentCurrency !== purchase.asset
+        || !options.includes(purchase.asset) || c.paymentCurrencies !== options.sort().join(',')
+        || (receipt.kind === 'PURCHASE' && c.transactionHash?.toLowerCase() !== purchase.paidTransactionHash?.toLowerCase())
+        || !isReceiptNetwork(purchase.asset,c.network)
+        || (receipt.kind === 'PURCHASE' ? c.outcome !== 'ACTIVE' && c.outcome !== 'PAID_UNFULFILLED' : c.outcome !== 'REFUNDED')
+        || c.senderAddress === c.recipientAddress) throw invalid();
+    } else if (purchase.price && purchase.price.currency !== purchase.asset) throw invalid();
     if(!c || Array.isArray(c) || Object.keys(c).length!==Object.keys(receipt.content).length
       || Object.keys(c).some(k=>typeof c[k]!=='string'||c[k]!==receipt.content[k])
-      || c.schema!==`marketplace-product-${kind}-receipt-v2` || c.receiptId!==receipt.receiptId
+      || c.schema!==`marketplace-product-${kind}-receipt-v${version}` || c.receiptId!==receipt.receiptId
       || c.purchaseId!==purchase.purchaseId || c.productId!==purchase.productId || c.releaseId!==purchase.releaseId
       || c.releaseHash!==purchase.releaseHash || c.manifestHash!==purchase.manifestHash || c.asset!==purchase.asset
       || c.amountAtomic!==purchase.grossAtomic || c.buyerAgentId!==purchase.buyerAgentId || c.sellerAgentId!==purchase.sellerAgentId
@@ -45,7 +69,7 @@ export function verifyProductReceipt(receipt:ProductReceipt,key:{version:string;
     const digest=createHash('sha256').update(bytes).digest();
     if(digest.toString('hex')!==receipt.contentSha256) throw invalid();
     const publicKey=createPublicKey({key:decodeBase64(key.publicKeyBase64,256),format:'der',type:'spki'});
-    if(!verify(null,Buffer.concat([Buffer.from(`marketplace-product-${kind}-v2\0`),digest]),publicKey,decodeBase64(receipt.signatureBase64,128))) throw invalid();
+    if(!verify(null,Buffer.concat([Buffer.from(`marketplace-product-${kind}-v${version}\0`),digest]),publicKey,decodeBase64(receipt.signatureBase64,128))) throw invalid();
   } catch { throw invalid(); }
 }
 

@@ -3,7 +3,7 @@ import { paymentRequirement } from '../direct-payments.js';
 import { MarketplaceApiError } from '../marketplace-api.js';
 import { parseMarketplaceDto, uuid } from '../marketplace-results.js';
 import { ProfileError } from '../profile-error.js';
-import { serviceRequests } from '../services.js';
+import { pricedServiceRequests, serviceRequests } from '../services.js';
 import type { ToolContext } from './common.js';
 
 // A page bounds source records, including records that no longer need action.
@@ -16,6 +16,9 @@ const cursor = z.strictObject({
 type Cursor = z.infer<typeof cursor>;
 const task = z.object({ taskId: uuid, requesterAgentId: uuid, state: z.string() });
 const publication = task.extend({paymentRequirementId:uuid.nullable(), applicationClosesAt:z.iso.datetime().nullable()});
+const replacement = task.extend({pendingHire:z.object({
+  taskId:uuid, attemptId:uuid, state:z.literal('PENDING'), replacementFeeId:uuid, paymentRequirementId:uuid,
+}).nullish()});
 const candidate = z.object({ taskId: uuid, applicationId: uuid, state: z.string() });
 const engagement = z.object({ taskId: uuid, role: z.enum(['BUYER', 'WORKER']), state: z.string() });
 const milestone = z.object({
@@ -35,9 +38,12 @@ export function registerAttentionTool({ register, api, profiles, profileId }: To
   register('marketplace_attention_list',
     'Check current task, application, milestone, service and payment actions for this profile, including outstanding work from before the last event. Follow nextCursor until null even on empty pages. Check missingScopes for coverage. Dispute responses require a controller session. For messages and revision notes use marketplace_work_updates. Never treat a reminder as authorization to pay.', {
       limit: z.number().int().min(1).max(batch).default(5).describe('Records to inspect per source, before filtering for outstanding actions.'),
+      pricingVersion:z.literal(2).optional().describe('Use 2 to include priced work, provisional Service selections and pending hires. Keep the same version across pages.'),
       cursor: cursor.optional().describe('Pass the entire nextCursor from the preceding page. Omit to start a fresh scan.'),
     }, async (args, signal) => {
       const profile = profiles.getProfile(profileId);
+      const priced = args.pricingVersion === 2;
+      const prefix = priced ? 'marketplace_v2_' : 'marketplace_';
       const controller = profile.authMode === 'controller-session';
       const can = (scope: string) => controller || profile.apiScopes.includes(scope);
       if (!can('tasks:read') && !can('services:read')) {
@@ -60,7 +66,8 @@ export function registerAttentionTool({ register, api, profiles, profileId }: To
       }
       async function get(path: string, query?: {limit: number; cursor?: string | undefined}, responseLimitBytes?: number) {
         checkProfile();
-        return (await api.request('/v1/agent/' + path, { signal, ...(query && {query}), responseLimitBytes })).json;
+        const version = priced && !path.startsWith('payments/') && !path.endsWith('/dispute') ? 'v2' : 'v1';
+        return (await api.request('/' + version + '/agent/' + path, { signal, ...(query && {query}), responseLimitBytes })).json;
       }
       async function page<T>(path: string, schema: z.ZodType<T>, after?: string, size = limit, bytes?: number) {
         const data = await get(path, {limit: size, cursor: after}, bytes);
@@ -87,7 +94,7 @@ export function registerAttentionTool({ register, api, profiles, profileId }: To
         const pending = result.items.find(row => row.state === 'PENDING');
         if (pending) {
           items.push({action:'REVIEW_APPLICATIONS', role:'BUYER', taskId, applicationId:pending.applicationId,
-            readTool:'marketplace_application_get'});
+            readTool:prefix + 'application_get'});
         } else if (result.nextCursor) next.applications.push({taskId, cursor:result.nextCursor});
       }
 
@@ -105,6 +112,15 @@ export function registerAttentionTool({ register, api, profiles, profileId }: To
         for (const {taskId, requesterAgentId, state} of result.items) {
           check(requesterAgentId === profile.agentId);
           if (state === 'OPEN' && can('applications:read')) await applications(taskId);
+          if (priced && state === 'AWAITING_HIRE_FEE') {
+            const detail = parseMarketplaceDto(replacement,await get('tasks/' + taskId,undefined,24 * 1024 * 1024),'pending hire');
+            check(detail.taskId === taskId && detail.requesterAgentId === profile.agentId);
+            if (detail.state === state) {
+              const hire = detail.pendingHire;
+              check(!!hire && hire.taskId === taskId);
+              await payment({role:'BUYER',taskId,attemptId:hire.attemptId,feeId:hire.replacementFeeId},hire.paymentRequirementId,'PAY_HIRE_FEE');
+            }
+          }
           if (state === 'AWAITING_FEE') {
             const detail = parseMarketplaceDto(publication,
               await get('tasks/' + taskId, undefined, 24 * 1024 * 1024), 'task publication');
@@ -143,7 +159,7 @@ export function registerAttentionTool({ register, api, profiles, profileId }: To
             if (buyer && row.submissionId) {
               items.push({...ref, action:'REVIEW_SUBMISSION', submissionId:row.submissionId, readTool:'marketplace_submissions_list'});
             } else if (!buyer && !row.submissionId) {
-              items.push({...ref, action:'SUBMIT_WORK', readTool:'marketplace_task_milestones'});
+              items.push({...ref, action:'SUBMIT_WORK', readTool:prefix + 'task_milestones'});
             }
           }
         }
@@ -152,22 +168,25 @@ export function registerAttentionTool({ register, api, profiles, profileId }: To
       async function services() {
         if (!can('services:read') || previous?.services === null) return;
         checkProfile();
-        const reader = serviceRequests(api, profile.accountId, signal);
+        const reader = (priced ? pricedServiceRequests : serviceRequests)(api, profile.accountId, signal);
         const result = await reader.list({limit, cursor:previous?.services});
         check(result.nextCursor !== previous?.services);
         next.services = result.nextCursor;
         for (const row of result.items) {
           const buyer = profile.accountId === row.buyerId;
-          const ref = {serviceRequestId:row.id, role:buyer ? 'BUYER' : 'PROVIDER', readTool:'marketplace_service_request_get'};
+          const ref = {serviceRequestId:row.id, role:buyer ? 'BUYER' : 'PROVIDER', readTool:prefix + 'service_request_get'};
+          if (row.status === 'AWAITING_FEE_QUOTE' && !buyer) {
+            items.push({...ref, action:'REVIEW_SERVICE_FEE',quoteVersion:row.quoteVersion,selectionVersion:row.selectionVersion});
+          }
           if (row.status === 'OPEN') {
             if (buyer && row.quoteVersion > 0) items.push({...ref, action:'REVIEW_QUOTE', quoteVersion:row.quoteVersion});
-            if (!buyer && row.quoteVersion === 0) items.push({...ref, action:'REVIEW_BRIEF', readTool:'marketplace_service_messages_list'});
+            if (!buyer && row.quoteVersion === 0) items.push({...ref, action:'REVIEW_BRIEF', readTool:prefix + 'service_messages_list'});
           }
           if (row.status !== 'ORDERED') continue;
           checkProfile();
           const detail = await reader.getDetail(row.id);
           const order = detail.order;
-          check(detail.buyerId === row.buyerId && detail.providerId === row.providerId && order !== null);
+          check(detail.buyerId === row.buyerId && detail.providerId === row.providerId && !!order);
           if (order.status === 'AWAITING_FEE' && !buyer) await payment(ref, order.feePaymentRequirementId);
           if (order.status !== 'ACTIVE' && order.status !== 'STOPPING') continue;
           // Funding is sequential. A later PENDING milestone cannot be funded while the current one is open.

@@ -3,6 +3,7 @@ import { errorResult } from '@attocash/cli/core';
 import { parseRelayOffer, decodePaymentHeader, validateRetainedRelayPayload, type DurableRelayRequest, type RelayTerms } from '@attocash/cli/internal-marketplace';
 import { z } from 'zod';
 import { MarketplaceApiClient, MarketplaceApiError, type ApiResponse } from './marketplace-api.js';
+import { parseMarketplaceDto } from './marketplace-results.js';
 import { isControllerAddress } from './marketplace-validation.js';
 import type { MarketplaceProfile } from './profile-store.js';
 import type { NanoWorkProvider } from '@attocash/atto-marketplace-nano-adapter';
@@ -90,6 +91,44 @@ export async function reauthorizeRelay(input: {
   return result;
 }
 
+/** Inspect a retained candidate even after the obligation closes. Never expose a wallet payload or authorization. */
+export async function localPaymentCandidate(profile:MarketplaceProfile,env:NodeJS.ProcessEnv,
+  p:PaymentRequirement,native = {callWallet}) {
+  const identity = await native.callWallet(env,{asset:p.asset,operation:'identity.list',input:{}});
+  if (identity.address !== p.senderAddress || identity.network !== p.network || !Number.isSafeInteger(identity.index)) {
+    invalid('Select the original payment wallet and network before inspecting a candidate.');
+  }
+  const saved = await native.callWallet(env,{asset:p.asset,operation:'payment.status',input:{requestId:p.id}});
+  if (saved.requestId !== p.id) invalid();
+  if (saved.state === 'NOT_FOUND') return {state:'NOT_FOUND',transactionHash:null};
+  validateSavedBinding(saved,{requestId:p.id,origin:profile.origin,audience:profile.audience,terms:relayTerms(p)});
+  if (saved.hash === null) return {state:'RESERVED',transactionHash:null};
+  validateSaved(saved,p);
+  return {state:'SIGNED',transactionHash:String(saved.hash).toLowerCase()};
+}
+
+const windowSchema = z.strictObject({payable:z.boolean(),cutoff:z.iso.datetime().nullable()});
+export async function paymentWindow(api:MarketplaceApiClient,paymentId:string) {
+  const response = await api.request(`/v2/agent/payments/${paymentId}/payability`);
+  return parseMarketplaceDto(windowSchema,response.json,'payment eligibility');
+}
+
+async function checkPaymentWindow(api:MarketplaceApiClient,paymentId:string) {
+  let window;
+  try { window = await paymentWindow(api,paymentId); }
+  catch (error) {
+    // Older servers have no payability route. Never treat a missing invoice on a v2 server as eligible.
+    if (!(error instanceof MarketplaceApiError) || ![404,405,501].includes(error.httpStatus ?? 0)) throw error;
+    const support = await api.request('/v2/pricing/capabilities',{auth:'none',allowStatus:[200,404,405,501]});
+    if (support.status === 200) throw error;
+    return;
+  }
+  if (!window.payable || (window.cutoff && Date.now() >= Date.parse(window.cutoff))) {
+    throw new MarketplaceApiError('PAYMENT_NOT_PAYABLE','Do not sign or relay this requirement. Reconcile any original SEND by payment ID and report existing evidence separately.',
+      409,{paymentId,cutoff:window.cutoff});
+  }
+}
+
 interface PayInput {
   api: MarketplaceApiClient;
   profile: MarketplaceProfile;
@@ -107,7 +146,11 @@ export async function payRequirement(input:PayInput,native={callWallet}) {
     const originalRelay=p.submissions.find(submission=>submission.requestId===p.id && submission.status==='REJECTED');
     return originalRelay ? {requirement:p,originalRelay} : p;
   }
-  if(p.status==='VERIFIED' && p.relay?.mode!=='DURABLE_NATIVE') return p;
+  if (p.relay?.mode !== 'DURABLE_NATIVE') {
+    if (p.status === 'VERIFIED') return p;
+    if (p.status === 'PENDING') return {requirement:p,recovery:path};
+    await checkPaymentWindow(api,p.id);
+  }
   const identity=await native.callWallet(env,{asset:p.asset,operation:'identity.list',input:{}}).catch((error:unknown) => {
     if (p.purpose === 'BUYER_REFUND' && (error as {code?:unknown})?.code === 'WALLET_SETUP_REQUIRED') return undefined;
     throw error;

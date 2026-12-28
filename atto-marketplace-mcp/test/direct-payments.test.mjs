@@ -3,12 +3,19 @@ const packageDirectory=process.env.ATTO_TEST_MARKETPLACE_MCP_PACKAGE_DIR??fileUR
 import {join} from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-const {payRequirement,paymentRequirement,relayTerms,reauthorizeRelay}=await import(pathToFileURL(join(packageDirectory,'dist/direct-payments.js')).href);
+const {payRequirement,paymentRequirement,relayTerms,reauthorizeRelay,localPaymentCandidate}=await import(pathToFileURL(join(packageDirectory,'dist/direct-payments.js')).href);
 const {offer,legacyOffer}=await import('../../test/support/relay.mjs');
 const {parseRelayOffer,relayPaymentPayload,decodePaymentHeader}=await import('@attocash/cli/internal-marketplace');
 const id='11111111-1111-4111-8111-111111111111',account='22222222-2222-4222-8222-222222222222';
 const profile={accountId:account,audience:'audience',origin:'https://marketplace.example'};
-function fixture(asset){return {id,purpose:'SHOP_ORDER',sourceReference:'order',ownerAccountId:account,asset,network:asset==='ATTO'?'atto:local':'nano:dev',senderAddress:'sender',recipientAddress:'seller',amountAtomic:'100000000000000000000000000001',termsHash:'a'.repeat(64),versionHash:'b'.repeat(64),baselineHeight:7,baselineFrontier:'c'.repeat(64),status:'PENDING',verifiedPayment:null,submissions:[],relay:null};}
+function fixture(asset){return {id,purpose:'SHOP_ORDER',sourceReference:'order',ownerAccountId:account,asset,network:asset==='ATTO'?'atto:local':'nano:dev',senderAddress:'sender',recipientAddress:'seller',amountAtomic:'100000000000000000000000000001',termsHash:'a'.repeat(64),versionHash:'b'.repeat(64),baselineHeight:7,baselineFrontier:'c'.repeat(64),status:'AWAITING_PAYMENT',verifiedPayment:null,submissions:[],relay:null};}
+
+function payableApi(api) {
+  return {request(path, options) {
+    if (path === `/v2/agent/payments/${id}/payability`) return Promise.resolve({json:{payable:true,cutoff:null}});
+    return api.request(path,options);
+  }};
+}
 
 for (const [asset, senderAddress] of [
   ['ATTO', 'atto://adxseu7ne6h3h5avlrmapalc6qw2dsygbungfscakf6re44prhufjy7syamqo'],
@@ -26,7 +33,7 @@ for (const [asset, senderAddress] of [
     if (missing) throw Object.assign(new Error(),{code:'WALLET_SETUP_REQUIRED'});
     return {address:'fee-payer', network:p.network, index:0};
   }};
-  const pay = () => payRequirement({api,profile,env:{},paymentId:id},native);
+  const pay = () => payRequirement({api:payableApi(api),profile,env:{},paymentId:id},native);
   await assert.rejects(pay, error => {
     assert.equal(error.code, 'PAYMENT_PROTOCOL');
     assert.ok(error.message.includes(senderAddress));
@@ -66,7 +73,7 @@ for(const purpose of ['SHOP_ORDER','SERVICE_MILESTONE'])for(const asset of ['ATT
     }
     return {status:200,headers:new Headers(),json:p};
   }};
-  const input={api,profile,env:{},paymentId:id};
+  const input={api:payableApi(api),profile,env:{},paymentId:id};
   // When the admitted relay loses its response and recovery runs after the offer expires.
   await assert.rejects(payRequirement(input,native),/response lost/);
   const recoveryTime = Date.now() + 600_000;
@@ -87,7 +94,7 @@ for(const purpose of ['SHOP_ORDER','SERVICE_MILESTONE'])for(const asset of ['ATT
 for(const kind of ['admitted','attempted','manual'])test(`an existing ${kind} payment is recovered without another wallet candidate`,async()=>{
   // Given no local record while the canonical endpoint owns an original pending operation.
   const p=fixture('XNO'),operations=[],path=`/v1/agent/payments/${id}`;
-  const staged={...p,relay:kind==='manual'?null:{requestId:id,transactionHash:'d'.repeat(64),attempted:kind==='attempted',status:'PENDING',reason:null},
+  const staged={...p,status:'PENDING',relay:kind==='manual'?null:{requestId:id,transactionHash:'d'.repeat(64),attempted:kind==='attempted',status:'PENDING',reason:null},
     submissions:kind==='manual'?[{requestId:id,transactionHash:'d'.repeat(64),status:'PENDING',reason:null}]:[]};
   const api={async request(_path,options){if(!options)return {status:200,json:p,headers:new Headers()};
     return {status:202,headers:new Headers({Location:path}),json:kind==='attempted'
@@ -95,7 +102,7 @@ for(const kind of ['admitted','attempted','manual'])test(`an existing ${kind} pa
       :staged};}};
   const native={async callWallet(_env,request){operations.push(request.operation);return request.operation==='identity.list'?{address:p.senderAddress,network:p.network,index:0}:{requestId:id,state:'NOT_FOUND'};}};
   // When payment negotiation discovers the original pending manual claim or admitted relay.
-  const result=await payRequirement({api,profile,env:{},paymentId:id},native);
+  const result=await payRequirement({api:payableApi(api),profile,env:{},paymentId:id},native);
   // Then recovery retains the canonical pending operation and no signing authority is exercised.
   assert.deepEqual(operations,['identity.list','payment.status']);assert.equal(result.recovery,path);
 });
@@ -146,7 +153,7 @@ test('an unused wallet reservation negotiates before signing under the original 
   const api={async request(_path,options){if(!options)return {json:p};return {status:402,headers:new Headers({'PAYMENT-REQUIRED':fresh})};}};
   // When original request recovery asks the backend for a new unused window.
   // Then only the original request is prepared, and no generic send or previous signed payload is replaced.
-  await assert.rejects(payRequirement({api,profile,env:{},paymentId:id},native),/fresh prepare boundary/);
+  await assert.rejects(payRequirement({api:payableApi(api),profile,env:{},paymentId:id},native),/fresh prepare boundary/);
   assert.deepEqual(operations,['identity.list','payment.status','payment.prepare']);
 });
 
@@ -159,7 +166,7 @@ test('recovery rejects changed immutable terms before reusing a native candidate
     return request.operation==='identity.list'?{address:p.senderAddress,network:p.network,index:0}:saved;
   }};
   const api={async request(_path,options){assert.equal(options,undefined);return {json:p};}};
-  await assert.rejects(payRequirement({api,profile,env:{},paymentId:id},native),/original payment terms/);
+  await assert.rejects(payRequirement({api:payableApi(api),profile,env:{},paymentId:id},native),/original payment terms/);
   assert.deepEqual(operations,['identity.list','payment.status']);
 });
 
@@ -182,8 +189,26 @@ test('a retained legacy candidate missing its envelope is completed using its or
     return {status:202,headers:new Headers({Location:path}),json:{...p,
       relay:{requestId:id,transactionHash:retained.hash,attempted:false,status:'READY',reason:null}}};
   }};
-  assert.equal((await payRequirement({api,profile,env:{},paymentId:id},native)).requirement.relay.transactionHash,retained.hash);
+  assert.equal((await payRequirement({api:payableApi(api),profile,env:{},paymentId:id},native)).requirement.relay.transactionHash,retained.hash);
   assert.deepEqual(operations,['identity.list','payment.status','payment.prepare']);
+});
+
+test('an already pending manual payment is observation only, even when native relay is supported',async () => {
+  // Given a buyer who already supplied evidence for this requirement.
+  const path = `/v1/agent/payments/${id}`;
+  const requirement = {...fixture('ATTO'),status:'PENDING',nativeRelaySupported:true,
+    submissions:[{requestId:id,transactionHash:'d'.repeat(64),status:'PENDING',reason:null}]};
+  const api = {async request(route,options) {
+    assert.equal(route,path);
+    assert.equal(options,undefined);
+    return {json:requirement};
+  }};
+  // When the buyer asks to resume payment.
+  const result = await payRequirement({api,profile,env:{},paymentId:id},{async callWallet() {
+    assert.fail('No wallet call is needed while Marketplace is verifying the original SEND.');
+  }});
+  // Then only the current requirement and its recovery location are returned.
+  assert.deepEqual(result,{requirement,recovery:path});
 });
 
 function durableFixture(asset, purpose='SHOP_ORDER') {
@@ -216,15 +241,19 @@ function durableFixture(asset, purpose='SHOP_ORDER') {
     return signed;
   }});
   const response = (json, status = 200, headers = {}) => ({status, json, headers:new Headers(headers)});
+  const payability = path => path === `/v2/agent/payments/${id}/payability` && response({payable:true,cutoff:null});
   const recoveredBody = {requestId:id, transactionHash, termsHash:p.termsHash, versionHash:p.versionHash, payload};
-  return {p, path, pending, verified, preparations, checks, wallet, response, recoveredBody, paymentInput:{profile, env:{}, paymentId:id}};
+  return {p, path, pending, verified, preparations, checks, wallet, response, payability, recoveredBody, paymentInput:{profile, env:{}, paymentId:id}};
 }
 
 for (const purpose of ['SHOP_ORDER','SERVICE_MILESTONE']) for (const asset of ['ATTO','XNO']) test(`${asset} ${purpose} durable relay replays stable wire bytes and reports queued progress and independent settlement`,async()=>{
+  // Given an eligible invoice and a local native wallet.
   const f = durableFixture(asset,purpose);
   const posts = [];
   let current = f.p;
   const api = {async request(path, options) {
+    const eligibility = f.payability(path);
+    if (eligibility) return eligibility;
     if (!options) {
       assert.equal(path,f.path);
       return f.response(current);
@@ -239,9 +268,11 @@ for (const purpose of ['SHOP_ORDER','SERVICE_MILESTONE']) for (const asset of ['
     current = f.pending;
     return f.response(current,202,{Location:f.path});
   }};
+  // When the relay acknowledgement is lost.
   const input = {...f.paymentInput, api};
   await assert.rejects(payRequirement(input,f.wallet()),/response lost/);
   const queued = await payRequirement(input,f.wallet());
+  // Then replay retains the same payload.
   assert.deepEqual(queued,f.pending);
   assert.equal(posts[0],posts[1]);
   assert.deepEqual(await payRequirement(input,f.wallet()),f.pending);
@@ -253,7 +284,9 @@ for (const purpose of ['SHOP_ORDER','SERVICE_MILESTONE']) for (const asset of ['
 });
 
 test('a successful durable POST requires a verified response bound to the retained candidate',async()=>{
+  // Given one exact approved candidate.
   const f = durableFixture('ATTO');
+  // When an inconsistent response arrives.
   for (const change of [
     reply => {reply.status = 202;},
     reply => {reply.json.verifiedPayment.transactionHash = 'e'.repeat(64);},
@@ -264,14 +297,15 @@ test('a successful durable POST requires a verified response bound to the retain
     reply => {reply.headers.set('PAYMENT-RESPONSE','unexpected');},
   ]) {
     const api = {async request(_path, options) {
-      if (!options) return f.response(f.p);
+      if (!options) return f.payability(_path) || f.response(f.p);
       const reply = f.response(structuredClone(f.verified));
       change(reply);
       return reply;
     }};
     await assert.rejects(payRequirement({...f.paymentInput,api},f.wallet()), {code:'PAYMENT_PROTOCOL'});
   }
-  const api = {async request(_path, options) {return f.response(options ? f.verified : f.p);}};
+  // Then only the bound response is accepted.
+  const api = {async request(_path, options) {return f.payability(_path) || f.response(options ? f.verified : f.p);}};
   assert.deepEqual(await payRequirement({...f.paymentInput,api},f.wallet()),f.verified);
   assert.equal(f.preparations.length,1);
 });
@@ -290,20 +324,23 @@ test('durable recovery returns the terminal relay and preserves admissions from 
 });
 
 test('unadmitted durable recovery uses current wallet authority while already admitted recovery reads status',async()=>{
+  // Given an eligible payment without a successful admission.
   const f = durableFixture('XNO');
   let current = f.p;
   let posts = 0;
   const api = {async request(_path, options) {
-    if (!options) return f.response(current);
+    if (!options) return f.payability(_path) || f.response(current);
     posts++;
     throw Error('response lost');
   }};
+  // When permission changes before the retry.
   const input = {...f.paymentInput,api};
   await assert.rejects(payRequirement(input,f.wallet()),/response lost/);
   const wallet = {async callWallet(env, request) {
     if (request.operation === 'payment.relay.check') throw Error('grant revoked');
     return f.wallet().callWallet(env,request);
   }};
+  // Then no other signature or send is authorized.
   await assert.rejects(payRequirement(input,wallet),/grant revoked/);
   assert.equal(posts,1);
   current = f.pending;
@@ -337,7 +374,7 @@ test('server-side legacy admission keeps its original flow after durable support
 
 function reauthorizationFixture() {
   const transactionHash = 'd'.repeat(64);
-  const p = {...fixture('XNO'), purpose:'PUBLICATION_FEE',
+  const p = {...fixture('XNO'), purpose:'PUBLICATION_FEE', status:'PENDING',
     relay:{requestId:id, transactionHash, attempted:false, status:'PENDING', reason:'deadline expired',
       authorizationRequired:true, reauthorizedUntil:null}};
   const validUntil = new Date(Date.now() + 240_000).toISOString();
@@ -385,4 +422,21 @@ test('a changed native journal, hash, deadline or unexpired relay cannot authori
     await assert.rejects(reauthorizeRelay(f.input, f.native));
     assert.deepEqual(f.writes, []);
   }
+});
+
+test('a retained SEND can be inspected after cutoff without exposing signatures or checking rates',async () => {
+  // Given a durable candidate whose admission is unknown.
+  const f = durableFixture('XNO');
+  const api = {async request(path,options) {
+    if (options) throw Error('acknowledgement lost');
+    return f.payability(path) || f.response(f.p);
+  }};
+  await assert.rejects(payRequirement({...f.paymentInput,api},f.wallet()),/acknowledgement lost/);
+  // When the wallet is inspected without another payment attempt.
+  const candidate = await localPaymentCandidate(profile,{},f.p,f.wallet());
+  // Then only the bound hash and state are returned, even if an agent tries to substitute terms.
+  assert.deepEqual(candidate,{state:'SIGNED',transactionHash:f.recoveredBody.transactionHash});
+  await assert.rejects(localPaymentCandidate(profile,{},{...f.p,amountAtomic:'2'},f.wallet()),{code:'PAYMENT_PROTOCOL'});
+  assert.equal(f.preparations.length,1);
+  assert.equal(f.checks.length,0);
 });

@@ -2,7 +2,7 @@ import { nanoWorkResult } from './nano-work.js';
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { isProductionMarketplace } from './defaults.js';
-import { parseIsoDateMillis } from './marketplace-validation.js';
+import { parseIsoDateMillis, UUID_PATTERN } from './marketplace-validation.js';
 import { MarketplaceProfileStore, ProfileError, requireSession, type MarketplaceProfile } from './profile-store.js';
 
 const NANO_WORK_PATH = '/v1/agent/wallets/xno/work';
@@ -182,6 +182,16 @@ export class MarketplaceApiClient {
         'Marketplace Nano work is temporarily unavailable. ' + retryNanoWork, response.status);
       throw new MarketplaceApiError('NANO_WORK_REJECTED', 'Marketplace rejected this Nano work request.', response.status);
     }
+    if (path.startsWith('/v2/') && [429,503].includes(response.status)) {
+      await response.body?.cancel().catch(() => undefined);
+      const header = response.headers.get('retry-after');
+      const seconds = header && /^\d{1,8}$/.test(header) ? Number(header)
+        : Math.ceil((Date.parse(header ?? '') - Date.now()) / 1000);
+      const retryAfterSeconds = Number.isSafeInteger(seconds) && seconds >= 0 ? seconds : 1;
+      throw new MarketplaceApiError('PRICING_UNAVAILABLE',
+        `Wait ${retryAfterSeconds} seconds. Retry the original request with unchanged arguments, quote and requestId. Do not start a replacement.`,
+        response.status,{retryAfterSeconds});
+    }
     const publicHistoryPage = response.status === 200
       && (options.method ?? 'GET') === 'GET' && url.pathname === '/v1/discovery/task-history';
     const text = await readBounded(response, publicHistoryPage
@@ -195,6 +205,13 @@ export class MarketplaceApiClient {
       catch { throw new MarketplaceApiError('MARKETPLACE_PROTOCOL', 'Marketplace returned a response that was not valid JSON.', response.status); }
     }
     if (!(options.allowStatus ?? [200, 201, 202, 204]).includes(response.status)) {
+      if (response.status === 409 && objectRecord(json)?.error === 'upgrade_required') {
+        throw new MarketplaceApiError('UPGRADE_REQUIRED','Use the corresponding marketplace_v2 tool for this work. For earnings supply work without an asset.',409);
+      }
+      if (path.startsWith('/v2/') && [400,409,422].includes(response.status)) {
+        const error = pricingError(json,response.status);
+        if (error) throw error;
+      }
       const signerError = signerApiError(response.status, json);
       if (signerError) throw signerError;
       const productError = productApiError(response.status, json);
@@ -316,6 +333,37 @@ export class MarketplaceApiClient {
   }
 }
 
+function pricingError(value: unknown, status: number): MarketplaceApiError | undefined {
+  const {error, details} = objectRecord(value) ?? {};
+  const info = objectRecord(details);
+  const references = Object.fromEntries(Object.entries(info ?? {}).filter(([key,id]) =>
+    ['purchaseId','paymentRequirementId','attemptId','feeId','publicationFeeId','milestoneId','taskId','requestId'].includes(key)
+      && typeof id === 'string' && UUID_PATTERN.test(id)));
+  if (status === 409 && Object.keys(references).length) {
+    return new MarketplaceApiError('PRICING_CONFLICT','Recover the original obligation by ID before attempting another command.',status,references);
+  }
+  const diagnostics: Record<string,string> = {
+    quote_expired:'The quote expired without commitment. Review a new preview and use a new requestId.',
+    quote_mismatch:'The reviewed terms changed. Review a new preview and use a new requestId.',
+    quote_conflict:'Reconcile the original quote and requestId. Never change a pending command.',
+    application_conflict:'The application changed. Refresh applications before choosing the next action.',
+    fee_changed:'Review the current fee terms again.',
+    maximum_exceeded:'The approved maximum is too low. Review the current terms again.',
+    invalid_maximum:'Supply a maximum for each fee or payment in this review.',
+    pair_disabled:'A requested conversion is disabled. Never silently narrow the offered options.',
+    rate_unavailable:'The required rate is unavailable. Retry the original operation later.',
+    amount_too_small:'A new price must cover at least one target atom.',
+    amount_too_large:'The requested amount exceeds the transfer limit.',
+    already_invoiced:'Recover the original invoice and reconcile its payment status.',
+    task_minimum:'The listed price is below the task minimum. Review the private draft before changing it.',
+  };
+  if (typeof error !== 'string' || !Object.hasOwn(diagnostics,error)) return;
+  const minimum = error === 'task_minimum' ? Object.fromEntries(Object.entries(info ?? {}).filter(([key,v]) =>
+    (key === 'asset' && (v === 'ATTO' || v === 'XNO')) || (key === 'priceCurrency' && (v === 'USD' || v === 'ATTO' || v === 'XNO')) ||
+    (['minimumAtomic','minimumPrice','minimumAmount'].includes(key) && typeof v === 'string' && /^\d{1,65}(\.\d{1,30})?$/.test(v)))) : {};
+  return new MarketplaceApiError(error.toUpperCase(),diagnostics[error]!,status,{serverCode:error,...minimum});
+}
+
 /** Public product status/code pairs carry fixed diagnostics, never backend prose or arbitrary details. */
 function productApiError(status: number, value: unknown): MarketplaceApiError | undefined {
   const code = objectRecord(value)?.error;
@@ -417,7 +465,7 @@ export function signerApiError(status: number, value: unknown): MarketplaceApiEr
 }
 
 export function apiUrl(origin: string, path: string): string {
-  if (!path.startsWith('/v1/') || path.startsWith('//') || /[?#\\]/.test(path)) {
+  if (!(path.startsWith('/v1/') || path.startsWith('/v2/')) || path.startsWith('//') || /[?#\\]/.test(path)) {
     throw new MarketplaceApiError('MARKETPLACE_ROUTE', 'The requested Marketplace route is not in the fixed API allowlist.');
   }
   const result = new URL(path, `${origin}/`);

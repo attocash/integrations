@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import { localPaymentCandidate, paymentRequirement } from '../direct-payments.js';
+import { bound, evidenceHash, feeConfirmation, instant, paymentConfirmation, price, pricingFilters, pricingPreview,
+  samePrice, scaled, terms, version } from '../pricing.js';
+import type { PricingTools } from './pricing.js';
 import { MarketplaceApiError } from '../marketplace-api.js';
 import { mutate } from '../marketplace-mutation.js';
 import { asRecord, catalogQuery, indicativePrice, parseMarketplaceDto, uuid } from '../marketplace-results.js';
@@ -8,7 +12,7 @@ import { ProfileError } from '../profile-error.js';
 import { ratingSummary } from '../review-results.js';
 import {
   asset, downloadDestinationPath, downloadVerifiedPrivateFile, enforceProductPublishCeiling,
-  pageLimit, positiveAtomic, receiptVerificationKey, requestId, requireAccess,
+  pageLimit, nonnegativeAtomic, positiveAtomic, receiptVerificationKey, requestId, requireAccess,
   type ToolContext, uploadSourcePath,
 } from './common.js';
 
@@ -354,7 +358,7 @@ export function registerShopTools(context: ToolContext): void {
   }, { destructive: true }, true);
 
   register('marketplace_product_file_download', 'Download a seller-owned immutable Shop file from the exact release sequence and file ID. Marketplace checks account ownership; a file ID alone grants no authority. The verified bytes are atomically written to a new --files-dir path, and existing files are never overwritten. Scoped credentials require products:read and files:read.', {
-    productId: uuid, releaseSequence: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER - 1), fileId: uuid,
+    productId: uuid, releaseSequence: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER - 1), fileId: uuid, pricingVersion:z.literal(2).optional(),
     destinationPath: downloadDestinationPath,
   }, async args => {
     requireAccess(profile, ['products:read', 'files:read']);
@@ -362,8 +366,9 @@ export function registerShopTools(context: ToolContext): void {
     return downloadVerifiedPrivateFile({
       api, filesDirectory, destinationPath: String(args.destinationPath), fileId,
       resolveFile: async () => {
-        const response = (await api.request(`/v1/agent/products/${productId}`, { query: { beforeSequence: releaseSequence + 1, limit: 1 } })).json;
-        const detail = parseMarketplaceDto(sellerProductDetail, response, 'seller product detail');
+        const response = (await api.request(`/v${args.pricingVersion ?? 1}/agent/products/${productId}`, { query: { beforeSequence: releaseSequence + 1, limit: 1 } })).json;
+        const detail = args.pricingVersion === 2 ? parseMarketplaceDto(pricedDetail,response,'seller product detail')
+          : parseMarketplaceDto(sellerProductDetail, response, 'seller product detail');
         if (detail.productId !== productId) throw new MarketplaceApiError('MARKETPLACE_PROTOCOL', 'Marketplace returned a different seller product.');
         const release = detail.releases.find(item => item.releaseSequence === releaseSequence);
         if (!release) throw new MarketplaceApiError('PRODUCT_RELEASE_NOT_FOUND', 'That seller-owned release sequence is unavailable.');
@@ -375,18 +380,20 @@ export function registerShopTools(context: ToolContext): void {
   }, { destructive: true }, true);
 
   register('marketplace_purchase_file_download', 'Download one immutable file from this buyer’s active purchased release to a new path below --files-dir. Marketplace authorizes the file and bytes and SHA-256 are verified. Scoped credentials require purchases:read and files:read.', {
-    purchaseId: uuid, fileId: uuid, destinationPath: downloadDestinationPath,
+    purchaseId: uuid, fileId: uuid, destinationPath: downloadDestinationPath, pricingVersion:z.literal(2).optional(),
   }, async args => {
     requireAccess(profile, ['purchases:read', 'files:read']);
     const purchaseId = String(args.purchaseId), fileId = String(args.fileId);
     return downloadVerifiedPrivateFile({
       api, filesDirectory, destinationPath: String(args.destinationPath), fileId,
       resolveFile: async () => {
-        const purchase = parseMarketplaceDto(productPurchaseResult,
-          (await api.request(`/v1/agent/purchases/${purchaseId}`)).json, 'purchase');
+        const path = `/v${args.pricingVersion ?? 1}/agent/purchases/${purchaseId}`;
+        const response = (await api.request(path)).json;
+        const purchase = args.pricingVersion === 2 ? parseMarketplaceDto(pricedPurchase,response,'purchase')
+          : parseMarketplaceDto(productPurchaseResult,response,'purchase');
         if (purchase.purchaseId !== purchaseId || purchase.status !== 'ACTIVE') throw new MarketplaceApiError('PURCHASE_NOT_ACTIVE', 'Paid files require an active entitlement.');
         const content = parseMarketplaceDto(productPaidContent,
-          (await api.request(`/v1/agent/purchases/${purchaseId}/content`)).json, 'paid purchase content');
+          (await api.request(path + '/content')).json, 'paid purchase content');
         if (content.purchaseId !== purchaseId || content.releaseId !== purchase.releaseId || content.manifestHash !== purchase.manifestHash) {
           throw new MarketplaceApiError('MARKETPLACE_PROTOCOL', 'Paid content differs from the purchased immutable release.');
         }
@@ -396,4 +403,175 @@ export function registerShopTools(context: ToolContext): void {
       },
     });
   }, { destructive: true }, true);
+}
+
+const pricedProduct = productPublicProjection.omit({asset:true,priceAtomic:true}).extend(terms);
+const pricedPurchase = productPurchaseResult.safeExtend({
+  price, paymentCurrency:asset, publicationId:uuid, paymentCutoff:instant.nullish(), evidenceHash:evidenceHash.nullish(),
+}).refine(row => row.asset === row.paymentCurrency && (row.price.currency === row.asset
+  ? scaled(row.price) === BigInt(row.grossAtomic) && !row.paymentCutoff
+  : !!row.evidenceHash && row.paymentCutoff === row.reservationExpiresAt));
+const productOption = z.object({
+  paymentCurrency:asset, sellerAddress:z.string().min(1), fulfilled:version, feeId:uuid, paymentRequirementId:uuid.nullish(),
+  basisAtomic:positiveAtomic, feeRateBasisPoints:version.max(10_000), feeAtomic:nonnegativeAtomic, earnedAtomic:nonnegativeAtomic,
+  refundAtomic:nonnegativeAtomic, status:z.enum(['AWAITING_PAYMENT','PAID','CLOSED']),
+}).refine(row => (row.feeAtomic === '0') === !row.paymentRequirementId && BigInt(row.earnedAtomic) + BigInt(row.refundAtomic) <= BigInt(row.feeAtomic));
+const pricedPublication = productPublication.pick({
+  publicationId:true,productId:true,releaseId:true,state:true,quantity:true,sold:true,reserved:true,
+}).extend({price,options:z.array(productOption).min(1).max(2)}).refine(row => {
+  const payments = row.options.flatMap(o => o.paymentRequirementId ? [o.paymentRequirementId] : []);
+  return new Set(row.options.map(o => o.paymentCurrency)).size === row.options.length
+    && new Set(row.options.map(o => o.feeId)).size === row.options.length && new Set(payments).size === payments.length
+    && row.options.reduce((total,o) => total + o.fulfilled,0) === row.sold && row.sold + row.reserved <= row.quantity;
+});
+const pricedDraft = sellerProductDraft.omit({asset:true,priceAtomic:true}).extend(terms);
+const pricedRelease = sellerProductRelease.omit({asset:true,priceAtomic:true,feeRateBasisPoints:true})
+  .extend({...terms,publication:pricedPublication.nullish()});
+const pricedDetail = z.strictObject({...sellerProductDetail.shape, draft:pricedDraft, releases:z.array(pricedRelease).max(100),
+  publication:pricedPublication.nullish()}).refine(row => row.draft.files.length === row.draft.fileIds.length
+    && row.draft.files.every((file,i) => file.fileId === row.draft.fileIds[i]));
+const pricedMutation = z.strictObject({...productMutationResponse.shape,publication:pricedPublication.nullish()})
+  .refine(row => (row.releaseId === null) === (row.releaseHash === null)
+    && (!row.publication || row.productId === row.publication.productId));
+const sales = z.object({sold:nonnegativeAtomic,active:nonnegativeAtomic,refunded:nonnegativeAtomic});
+
+// A signed SEND may still be private to the wallet when a reservation expires.
+async function checkPreviousCheckout({profiles,profile,api,walletEnv}:ToolContext, releaseId:string) {
+  for (const id of profiles.purchasePaymentIds(profile,releaseId)) {
+    requireAccess(profile,['payments:read']);
+    const payment = paymentRequirement((await api.request('/v1/agent/payments/' + id)).json,id,profile.accountId);
+    bound(payment.purpose === 'SHOP_ORDER');
+    if (payment.status === 'AWAITING_PAYMENT' && !payment.submissions.some(s => s.status === 'PENDING')) {
+      const wallet = await localPaymentCandidate(profile,walletEnv,payment);
+      if (!payment.relay && wallet.state === 'NOT_FOUND') continue;
+      if (payment.relay?.status === 'REJECTED' && payment.relay.reason === 'confirmed_competing_native_block'
+        && payment.relay.transactionHash.toLowerCase() === wallet.transactionHash) continue;
+    }
+    throw new MarketplaceApiError('CHECKOUT_RECOVERY','Reconcile the previous payment and any retained native candidate before another checkout.',
+      409,{paymentRequirementId:id});
+  }
+}
+
+export function registerPricedShop(context: ToolContext, pricing: PricingTools) {
+  const {tool,get,command,preview,confirm} = pricing;
+  const {api,profile,register} = context;
+  const purchases = ['purchases:read'], products = ['products:read'], publishScopes = ['products:read','products:publish'];
+  const productRef = {productId:uuid}, purchaseRef = {purchaseId:uuid};
+  const query = {includeRatings:true,includeDetails:true};
+  const limit = pageLimit;
+  const bytes = 24 * 1024 * 1024;
+  const product = (value:unknown,id?:string) => {
+    const row = parseMarketplaceDto(pricedMutation,value,'Shop operation');
+    bound(!id || id === row.productId);
+    return row;
+  };
+  const sellerDetail = (id:string,size:number,beforeSequence?:number) =>
+    get('agent/products/' + id,pricedDetail.refine(row => row.productId === id && row.sellerAgentId === profile.agentId),
+      {query:{limit:size,beforeSequence},responseLimitBytes:bytes});
+  const purchase = (id:string) => get('agent/purchases/' + id,pricedPurchase.refine(row => row.purchaseId === id));
+  tool('products_search','Search public releases by price unit and accepted payment currency. All options share stock.',
+    {...pricingFilters,q:catalogQuery.optional(),limit,cursor:z.string().min(1).max(512).optional()},[],'read',
+    args => get('products',productPublicPage.extend({items:z.array(pricedProduct).max(100)}),
+      {auth:'none',query:{...args,...query},responseLimitBytes:bytes}));
+  tool('product_get','Read the release, listed unit price, currencies and shared inventory.',productRef,[],'read',
+    ({productId}) => get('products/' + productId,pricedProduct.refine(row => row.productId === productId),{auth:'none',query}));
+  tool('products_list','List the seller’s product drafts.',{limit,...pricingFilters},products,'read',
+    args => get('agent/products',z.array(sellerProductListItem.omit({asset:true,priceAtomic:true}).extend(terms)),{query:args}));
+  tool('product_seller_get','Read private releases and fee options. Check each paymentRequirementId independently. refundAtomic can be owed or refunded. Read marketplace_publication_fee_get for confirmation.',
+    {...productRef,limit,beforeReleaseSequence:version.positive().optional()},products,'read',
+    ({productId,limit,beforeReleaseSequence}) => sellerDetail(productId,limit,beforeReleaseSequence));
+  const fields = {...pricedDraft.omit({version:true,files:true}).shape,requestId};
+  const draftScopes = (fileIds:string[]) => { if (fileIds.length) requireAccess(profile,['files:write']); };
+  tool('product_draft_create','Create a private Shop draft with a unit price, accepted currencies and explicitly uploaded files.',
+    {...fields,paidMarkdown:fields.paidMarkdown.optional(),fileIds:fields.fileIds.default([])},['products:write'],'write',
+    ({requestId,...body}) => {
+      draftScopes(body.fileIds);
+      return command('product_draft_create','products',requestId,{...body,paidMarkdown:body.paidMarkdown ?? null},
+        value => product(value),{save:productMutationIdentityFields});
+    });
+  tool('product_draft_update','Replace this complete Shop draft, including every retained file ID.',
+    {...fields,...productRef,expectedVersion:version},['products:write'],'write',({requestId,productId,...body}) => {
+      draftScopes(body.fileIds);
+      return command('product_draft_update','products/' + productId + '/draft',requestId,body,
+        value => product(value,productId),{method:'PUT',save:productMutationIdentityFields});
+    });
+  const publish = {...productRef,expectedVersion:version,quantity:version.positive().max(1_000_000),confirmsDistributionRights:z.literal(true)};
+  tool('product_publish_preview','Review a separate seller fee on the full quantity for every payment currency before publication.',
+    publish,publishScopes,'preview',({productId,...body}) =>
+      preview('products/' + productId + '/publish',body,pricingPreview,row => {
+        bound(Object.keys(row.feesAtomic).length === Object.keys(row.amountsAtomic).length);
+      }));
+  tool('product_publish','Confirm every reviewed fee together. Pay each outstanding requirement separately by ID. The release opens after all fees clear.',
+    {...publish,requestId,...feeConfirmation},publishScopes,'write',({productId,requestId,quoteId,maxFeeAtomic,...body}) =>
+      confirm('product_publish','products/' + productId + '/publish',requestId,body,{quoteId,maxFeeAtomic},(value,review) => {
+        const row = product(value,productId);
+        const publication = row.publication;
+        bound(publication && publication.quantity === body.quantity && publication.releaseId === row.releaseId
+          && publication.price.currency === review.price.currency && scaled(publication.price) * BigInt(body.quantity) === scaled(review.price)
+          && publication.options.length === Object.keys(review.feesAtomic).length
+          && publication.options.every(o => o.feeAtomic === review.feesAtomic[o.paymentCurrency]
+            && o.basisAtomic === review.amountsAtomic[o.paymentCurrency] && o.feeRateBasisPoints === review.feeRateBasisPoints[o.paymentCurrency]));
+        return row;
+      },{save:productMutationIdentityFields,prepare:async review => {
+        const {draft} = await sellerDetail(productId,1);
+        bound(draft.version === body.expectedVersion && draft.price.currency === review.price.currency
+          && scaled(draft.price) * BigInt(body.quantity) === scaled(review.price)
+          && draft.paymentCurrencies.length === Object.keys(review.amountsAtomic).length);
+        if (draft.fileIds.length) requireAccess(profile,['files:write','products:write']);
+        for (const currency of draft.paymentCurrencies) {
+          const amount = review.amountsAtomic[currency];
+          bound(amount);
+          enforceProductPublishCeiling(profile,currency,amount);
+        }
+      }}));
+  tool('product_unpublish','Close a live or partially paid publication. Check each fee’s refund progress separately.',
+    {...productRef,publicationId:uuid,expectedVersion:version,requestId},['products:publish'],'write',
+    ({productId,requestId,...body}) => command('product_unpublish','products/' + productId + '/unpublish',requestId,body,
+      value => product(value,productId),{save:productMutationIdentityFields}));
+
+  const checkout = {releaseId:uuid,expectedReleaseHash:evidenceHash,paymentCurrency:asset};
+  tool('product_purchase_preview','Review one exact release and currency. No reservation yet. Converted manual payments must be confirmed and recorded before the reservation cutoff.',
+    checkout,['products:purchase'],'preview',({releaseId,...body}) =>
+      preview('releases/' + releaseId + '/purchase',body,pricingPreview,row => {
+        bound(Object.keys(row.amountsAtomic).length === 1 && row.amountsAtomic[body.paymentCurrency] && !Object.keys(row.feesAtomic).length);
+      }));
+  tool('product_purchase','Reserve one copy for 30 minutes at the reviewed price. Pay by requirement ID before paymentCutoff. Never auto-replace an expired order.',
+    {...checkout,requestId,...paymentConfirmation},['products:purchase'],'write',({releaseId,requestId,quoteId,maxAmountAtomic,...body}) =>
+      confirm('product_purchase','releases/' + releaseId + '/purchase',requestId,body,{quoteId,maxAmountAtomic},(value,review) => {
+        const row = parseMarketplaceDto(pricedPurchase,value,'purchase');
+        bound(row.releaseId === releaseId && row.buyerAgentId === profile.agentId && row.releaseHash === body.expectedReleaseHash
+          && row.paymentCurrency === body.paymentCurrency && row.grossAtomic === review.amountsAtomic[row.paymentCurrency]
+          && samePrice(row.price,review.price) && (!row.evidenceHash || row.evidenceHash === review.evidenceHash));
+        return row;
+      },{prepare:async review => {
+        const ceiling = body.paymentCurrency === 'ATTO' ? profile.purchaseAttoLimit : profile.purchaseXnoLimit;
+        if (profile.authMode !== 'controller-session' && (!ceiling || BigInt(review.amountsAtomic[body.paymentCurrency]!) > BigInt(ceiling))) {
+          throw new ProfileError('CEILING_EXCEEDED','The reviewed purchase exceeds the selected credential’s limit for this currency.');
+        }
+        await checkPreviousCheckout(context,releaseId);
+      }}));
+  tool('purchases_list','Read historical purchases with listed and invoiced amounts.',pricingFilters,purchases,'read',
+    args => get('agent/purchases',z.array(pricedPurchase),{query:args}));
+  tool('purchase_get','Read one historical purchase, payment cutoff and payment or refund IDs.',purchaseRef,purchases,'read',
+    ({purchaseId}) => purchase(purchaseId));
+  tool('product_orders_list','List seller orders with each buyer’s actual settlement currency.',{...productRef,...pricingFilters},products,'read',
+    ({productId,...query}) => get('agent/products/' + productId + '/orders',z.array(productSellerOrder.extend({price,paymentCurrency:asset,grossAtomic:positiveAtomic})),{query}));
+  tool('product_sales_summary','Read cross-currency unit counts for this seller.',{},products,'read',
+    () => get('agent/products/sales-summary',z.object({total:sales,products:z.array(sales.extend(productRef))})));
+  tool('product_refund','Prepare a full direct refund of the actual original transfer, without repricing it.',
+    {...purchaseRef,requestId,expectedPurchaseVersion:version},['purchases:read','purchases:refund'],'write',
+    ({purchaseId,requestId,...body}) => command('product_refund','purchases/' + purchaseId + '/refund',requestId,body,
+      value => parseMarketplaceDto(pricedPurchase.refine(row => row.purchaseId === purchaseId && !!row.refundPaymentRequirementId),value,'Shop refund')));
+  tool('purchase_content_get','Read paid content and its immutable manifest. Use pricingVersion=2 for marketplace_purchase_file_download.',
+    purchaseRef,purchases,'read',({purchaseId}) => get('agent/purchases/' + purchaseId + '/content',productPaidContent.refine(row => row.purchaseId === purchaseId)));
+  register('marketplace_v2_purchase_receipt_get','Verify a purchase or refund receipt against historical terms and payment evidence.',
+    {...purchaseRef,kind:z.enum(['PURCHASE','REFUND'])},async ({purchaseId,kind}) => {
+      requireAccess(profile,purchases);
+      const row = await purchase(String(purchaseId));
+      const receipt = await get('agent/purchases/' + purchaseId + (kind === 'REFUND' ? '/refund/receipt' : '/receipt'),productReceipt);
+      bound(receipt.kind === kind);
+      const key = parseMarketplaceDto(receiptVerificationKey,(await api.request('/v1/receipts/keys/' + encodeURIComponent(receipt.keyVersion),{auth:'none'})).json,'receipt key');
+      verifyProductReceipt(receipt,key,row);
+      return {purchaseId,kind,receipt,verified:true,price:row.price,transfer:{asset:row.asset,amountAtomic:row.grossAtomic}};
+    },{readOnly:true,validatedPublicReceipt:true},true);
 }
