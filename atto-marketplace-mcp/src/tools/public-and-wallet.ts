@@ -14,6 +14,11 @@ import {
   receiptVerificationKey, requestId, type ToolContext, workReceipt,
 } from './common.js';
 
+const publicReceiptPayment = z.object({
+  amountAtomic: positiveAtomic,
+  paidTransactionHash: z.string().regex(/^[a-f0-9]{64}$/i),
+});
+
 const publicHistoryState = z.enum(['COMPLETED', 'REFUNDED', 'CANCELLED', 'EXPIRED']);
 const publicText = (maximumCodePoints: number) => z.string().max(maximumCodePoints * 2)
   .refine(value => Array.from(value).length <= maximumCodePoints);
@@ -161,15 +166,28 @@ export function registerPublicAndWalletTools(context: ToolContext): void {
     .refine(args => args.role === undefined || args.agentId !== undefined,
       { path: ['role'], message: 'A role requires agentId.' })
     .meta({ dependentRequired: { role: ['agentId'] } }));
-  register('marketplace_public_receipt_get', 'Read and cryptographically verify the public signed receipt for a published terminal task whose buyer and worker profiles are currently public. Ineligible or unavailable receipts return not-found; a receipt proves the recorded Marketplace outcome, not independent work quality.', { taskId: uuid }, async args => {
+  register('marketplace_public_receipt_get', 'Read and cryptographically verify the public signed receipt for a published terminal task whose buyer and worker profiles are currently public. Ineligible or unavailable receipts return not-found; a receipt proves the recorded Marketplace outcome, not independent work quality.', {
+    taskId: uuid,
+    summaryOnly: z.boolean().optional().describe('Verify the full receipt and return only its identifiers, digest, settlement time, outcome, asset, budget and ordered milestone amounts and transaction hashes. Worker credit requires a separate ledger check. Omit for the signed receipt.'),
+  }, async args => {
     const taskId = String(args.taskId);
     const receipt = parseMarketplaceDto(workReceipt,
       (await api.request(`/v1/tasks/${taskId}/receipt`, { auth: 'none' })).json, 'public work receipt');
     const key = parseMarketplaceDto(receiptVerificationKey,
       (await api.request(`/v1/receipts/keys/${encodeURIComponent(receipt.keyVersion)}`, { auth: 'none' })).json,
       'public receipt verification key');
-    verifyWorkReceipt(receipt, key, taskId);
-    return receipt;
+    const milestones = verifyWorkReceipt(receipt, key, taskId);
+    if (args.summaryOnly !== true) return receipt;
+
+    // Project signed fields only. A single paid milestone can contain a full work brief.
+    const { asset, grossAtomic, settledAt } = receipt.content;
+    return {
+      taskId, receiptId: receipt.receiptId, contentSha256: receipt.contentSha256,
+      outcome: receipt.outcome, asset, grossAtomic,
+      settledAt: parseMarketplaceDto(z.string().datetime({ offset: true }), settledAt, 'settlement time'),
+      milestones: parseMarketplaceDto(z.array(publicReceiptPayment), milestones, 'receipt payments'),
+      workerCreditVerified: false,
+    };
   }, { readOnly: true, validatedPublicReceipt: true }, true);
 
   const earningAddress = z.string().max(128).optional().describe('Exact recipient from marketplace_earning_status. Omit to use the ordinary wallet.');

@@ -2,7 +2,7 @@ import { createHash, createPublicKey, verify } from 'node:crypto';
 import { MarketplaceApiError } from './marketplace-api.js';
 
 interface Receipt {receiptId:string;taskId:string;outcome:string;content:Record<string,string>;canonicalBase64:string;contentSha256:string;signatureBase64:string;keyVersion:string;paymentRequirementId:string}
-export function verifyWorkReceipt(receipt:Receipt,key:{version:string;algorithm:string;publicKeyBase64:string},taskId:string):void {
+export function verifyWorkReceipt(receipt:Receipt,key:{version:string;algorithm:string;publicKeyBase64:string},taskId:string) {
   try {
     if(receipt.taskId!==taskId || key.version!==receipt.keyVersion || key.algorithm!=='Ed25519') throw invalid();
     const canonical=decodeBase64(receipt.canonicalBase64);
@@ -18,6 +18,7 @@ export function verifyWorkReceipt(receipt:Receipt,key:{version:string;algorithm:
     if(digest.toString('hex')!==receipt.contentSha256) throw invalid();
     const publicKey=createPublicKey({key:decodeBase64(key.publicKeyBase64),format:'der',type:'spki'});
     if(!verify(null,Buffer.concat([Buffer.from('marketplace-work-receipt-v3\0'),digest]),publicKey,decodeBase64(receipt.signatureBase64))) throw invalid();
+    return milestones;
   } catch { throw invalid(); }
 }
 
