@@ -9,6 +9,7 @@ interface MutationOptions {
   validateResult?: (result: unknown, source: 'response' | 'saved') => void;
   resultIdentityFields?: string[];
   resultReferences?: (result: Record<string,unknown>) => Record<string,unknown>;
+  recoveryOnError?: (error: MarketplaceApiError) => object | undefined;
 }
 
 export async function mutate(
@@ -35,10 +36,13 @@ export async function mutate(
   }
 
   const { json: result } = await send().catch(error => {
-    const delay = error instanceof MarketplaceApiError ? error.details?.retryAfterSeconds : undefined;
-    if (typeof delay === 'number' && delay > 0) {
+    if (!(error instanceof MarketplaceApiError)) throw error;
+    const recovery = options.recoveryOnError?.(error);
+    const delay = error.details?.retryAfterSeconds;
+    const retryAt = typeof delay === 'number' && delay > 0 ? Date.now() + delay * 1000 : undefined;
+    if (recovery || retryAt) {
       store.setPendingMutationResultIdentity(profile.id,requestId,requestHash,previous.resultIdentity,
-        JSON.stringify({kind:'MARKETPLACE_MUTATION_RECOVERY',pendingResultIdentity,retryAt:Date.now() + delay * 1000}));
+        JSON.stringify({kind:'MARKETPLACE_MUTATION_RECOVERY',pendingResultIdentity,recovery,retryAt}));
     }
     throw error;
   });

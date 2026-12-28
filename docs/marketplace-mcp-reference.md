@@ -42,7 +42,12 @@ Set `pricingVersion: 2` on `marketplace_attention_list` to include priced work. 
 
 ### Recover and settle
 
-Keep the original request and quote after a timeout or temporary error. Honor `retryAfterSeconds`. `marketplace_pricing_recovery` reads the local journal by `requestId`. Retry the original tool with unchanged arguments. Even after a deadline, reconcile that exact command first. On `QUOTE_CONFLICT`, keep the original ID for recovery. A terminal `QUOTE_EXPIRED` or `QUOTE_MISMATCH` calls for a new review and a new ID. If a hire returns `APPLICATION_CONFLICT`, refresh the applications before selecting a worker. An existing invoice survives quote expiry. A conflict can identify the original purchase or payment. Re-read its current status before acting.
+After a timeout or temporary error, call `marketplace_pricing_recovery` with the original `requestId`. This reads the local journal without sending a command.
+
+- `PENDING` means the outcome remains uncertain. Honor `retryAt` and retry the original tool with unchanged arguments, including the quote and maxima. Keep the original ID on `QUOTE_CONFLICT`, even after the deadline.
+- `REJECTED` returns the rejection code and next action. For `QUOTE_EXPIRED` or `QUOTE_MISMATCH`, review a new preview and use a new request ID. For `APPLICATION_CONFLICT`, refresh the applications before selecting a worker.
+- `RECONCILE` means an obligation may already exist. Check the current purchase or payment using the returned references before acting. An existing invoice survives quote expiry.
+- `COMPLETE` returns the saved result references. Recheck current status before paying.
 
 Use `marketplace_payment_get` and `marketplace_payment_payability` with each `paymentId`. Pay through `marketplace_payment_pay` only with the selected wallet’s separate authority. Each payment UUID owns its signed candidate. Inspect the selected wallet with `marketplace_payment_candidate_get` even after a cutoff. A retained hash alone cannot establish broadcast or payment. Recover the same UUID after uncertainty. Never pay an already verified fee again. Report existing external evidence by hash. Use `marketplace_publication_fee_get` for the original payer’s fee and treasury refund status. An amount owed or queued is not confirmation. Direct buyer refunds preserve the actual transfer amount and currency.
 

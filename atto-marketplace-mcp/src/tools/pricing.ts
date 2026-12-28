@@ -12,6 +12,21 @@ type Review = PricingPreview | {preview: PricingPreview; termsHash: string};
 type Access = string[] | 'controller';
 type Confirm = {quoteId: string | null; maxAmountAtomic: string} | {quoteId: string | null; maxFeeAtomic: Partial<Record<Currency,string>>};
 
+function recoveryOnError({httpStatus, code, details}: MarketplaceApiError) {
+  if (httpStatus !== 409) return;
+  switch (code) {
+    case 'QUOTE_EXPIRED':
+    case 'QUOTE_MISMATCH':
+      return {state:'REJECTED', code, nextAction:'NEW_PREVIEW'};
+    case 'APPLICATION_CONFLICT':
+      return {state:'REJECTED', code, nextAction:'REFRESH_APPLICATIONS'};
+    case 'PRICING_CONFLICT':
+    case 'ALREADY_INVOICED':
+      // Only PRICING_CONFLICT carries the API client's allowlisted UUIDs.
+      return {state:'RECONCILE', code, nextAction:'CHECK_OBLIGATION', references:code === 'PRICING_CONFLICT' ? details : {}};
+  }
+}
+
 async function pricingCapabilities({api}: ToolContext) {
   try {
     return parseMarketplaceDto(capabilities, (await api.request('/v2/pricing/capabilities', {auth:'none'})).json, 'pricing capabilities');
@@ -60,6 +75,7 @@ export function registerPricingTools(context: ToolContext) {
         await options.prepare?.(info);
       },
       pendingResultIdentity: canonicalJson(body),
+      recoveryOnError,
       resultReferences: result => {
         if (!result.order) return {};
         const order = asRecord(result.order);
@@ -122,7 +138,7 @@ export function registerPricingTools(context: ToolContext) {
 
   register('marketplace_pricing_capabilities', 'Read supported price and settlement currencies, fee percentages and live conversion availability. USD is a pricing unit only. Never drop unavailable choices automatically.',
     {}, () => pricingCapabilities(context), {readOnly:true}, true);
-  register('marketplace_pricing_recovery', 'Recover a v2 command by its original requestId. Retry pending commands with identical arguments, including the original quote and maxima. Re-read current status by the returned resource IDs before paying.',
+  register('marketplace_pricing_recovery', 'Recover a v2 command by its original requestId. Retry only PENDING commands unchanged. For REJECTED follow nextAction and use a new requestId. For RECONCILE check the referenced obligation before acting.',
     {requestId:originalRequestId}, async ({requestId}) => {
       const row = context.profiles.getMutationByRequestId(context.profileId, String(requestId));
       const access = row && writes.get(row.operation);
@@ -137,6 +153,7 @@ export function registerPricingTools(context: ToolContext) {
       const body = asRecord(JSON.parse(result.pendingResultIdentity));
       bound(row.requestHash === mutationHash({operation:row.operation,target:row.target,payload:body,accountId:profile.accountId}));
       if (Array.isArray(body.fileIds) && body.fileIds.length) requireAccess(profile,['files:write']);
+      if (result.recovery) return {...info,...asRecord(result.recovery)};
       return {...info, body, retryAt:result.retryAt};
     }, {readOnly:true}, true);
   return {tool,get,command,preview,confirm};

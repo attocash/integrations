@@ -27,7 +27,7 @@ const preview = (amountsAtomic,feesAtomic = {}) => ({
 async function fixture(t,apiScopes) {
   const home = await mkdtemp(join(tmpdir(),'pricing-'));
   const accountId = randomUUID(), agentId = randomUUID();
-  const profiles = await MarketplaceProfileStore.open(home);
+  let profiles = await MarketplaceProfileStore.open(home);
   profiles.createProfile({id:'local',origin:'https://marketplace.example',audience:'marketplace',accountId,
     agentId,identityId:randomUUID(),controllerNetwork:'ATTO',controllerAddress:address,
     ...(apiScopes ? {authMode:'scoped-api-key',apiKey:'delegated-key',apiScopes}
@@ -37,6 +37,8 @@ async function fixture(t,apiScopes) {
   async function connect() {
     await client?.close();
     await server?.close();
+    profiles.close();
+    profiles = await MarketplaceProfileStore.open(home);
     client = new Client({name:'pricing-test',version:'1'});
     server = createMarketplaceMcpServer({profiles,profileId:'local',filesDirectory:home,env:{}});
     const [left,right] = InMemoryTransport.createLinkedPair();
@@ -106,8 +108,22 @@ test('a changed hire distinguishes a terminal rejection from a command still in 
       refundCurrency:'ATTO',refundAtomic:'2',refundAddress:address,recipientAddress:'recipient'},
       Response.json({error},{status:409}));
     await f.ok('v2_application_hire_preview',args);
-    const result = await f.call('v2_application_hire',{...args,termsHash:digest,quoteId:review.quoteId,maxFeeAtomic:{XNO:'1'},requestId:randomUUID()});
+    const requestId = randomUUID();
+    const result = await f.call('v2_application_hire',{...args,termsHash:digest,quoteId:review.quoteId,maxFeeAtomic:{XNO:'1'},requestId});
     assert.equal(result.structuredContent.error.code,error.toUpperCase());
+    const count = f.calls.length;
+    await f.connect();
+    const recovered = await f.ok('pricing_recovery',{requestId});
+    assert.equal(f.calls.length,count);
+    if (error === 'quote_conflict') {
+      assert.equal(recovered.state,'PENDING');
+      assert.equal(recovered.body.quoteId,review.quoteId);
+    } else {
+      assert.equal(recovered.state,'REJECTED');
+      assert.equal(recovered.code,error.toUpperCase());
+      assert.equal(recovered.nextAction,error === 'application_conflict' ? 'REFRESH_APPLICATIONS' : 'NEW_PREVIEW');
+      assert.equal(recovered.body,undefined);
+    }
   }
 });
 
@@ -128,6 +144,7 @@ test('a pending hire recovers the original quote after uncertainty without repri
   assert.equal((await f.call('v2_application_hire',input)).structuredContent.error.code,'MARKETPLACE_UNAVAILABLE');
   await f.connect();
   const saved = await f.ok('pricing_recovery',{requestId:input.requestId});
+  assert.equal(saved.state,'PENDING');
   assert.equal(saved.body.quoteId,input.quoteId);
   assert.equal(saved.body.termsHash,termsHash);
   assert.equal((await f.call('v2_application_hire',{...input,termsHash:digest})).isError,true);
@@ -337,6 +354,14 @@ test('checkout preserves Retry-After across restart and exposes only authorized 
   assert.equal(unavailable.structuredContent.error.details.retryAfterSeconds,3);
   assert.equal(early.structuredContent.error.code,'RETRY_LATER');
   assert.deepEqual(conflict.structuredContent.error.details,refs);
+  await f.connect();
+  const saved = await f.ok('pricing_recovery',{requestId:purchase.requestId});
+  assert.equal(saved.state,'RECONCILE');
+  assert.equal(saved.code,'PRICING_CONFLICT');
+  assert.equal(saved.nextAction,'CHECK_OBLIGATION');
+  assert.deepEqual(saved.references,refs);
+  assert.equal(saved.retryAt,undefined);
+  assert.equal(saved.body,undefined);
   assert.deepEqual(f.calls.at(-1),f.calls.at(-2));
   assert.equal(f.calls.filter(c => c.path.endsWith('/purchase')).length,2);
 });
