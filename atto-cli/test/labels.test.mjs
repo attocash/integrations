@@ -303,6 +303,29 @@ test('human output escapes untrusted global text and keeps the payment original 
   assert.ok(human.includes('\\u001b'));
 });
 
+test('journal output uses each recorded name for the same address and leaves caller metadata literal', () => {
+  // Given two payments to one renamed address and an older record without a binding.
+  const labels = new AddressLabels({ list: () => [{ address: A, label: 'Current' }] },
+    { cached: () => ({ snapshot, status: { stale: true } }) });
+  const payment = label => ({ destination: A, destinationBinding: { address: A, network: 'LIVE', label } });
+  const items = [{ ...payment('December'), metadata: { recipient: A } }, payment('November'), { destination: A }];
+  const original = structuredClone(items);
+
+  // When viewing a single record and a page containing all three records.
+  const detail = formatHumanResult(labels.decorate({ record: items[0] }, 'LIVE'), 'journal_get');
+  const page = formatHumanResult(labels.decorate({ items, nextCursor: 'continue' }, 'LIVE'), 'journal_list');
+
+  // Then only unbound destinations use the current name. Global annotations remain available.
+  const named = label => `${A} (${label} [personal]; Global Savings [global, stale])`;
+  assert.ok(detail.includes(`Destination: ${named('December')}`));
+  assert.ok(detail.includes(`Address: ${named('December')}`));
+  assert.deepEqual(page.split('\n').map(line => line.trim()).filter(line => line.startsWith('Destination: ')),
+    ['December', 'November', 'Current'].map(label => `Destination: ${named(label)}`));
+  for (const output of [detail, page]) assert.ok(output.includes(`recipient: ${A}\n`));
+  assert.ok(page.endsWith('Next cursor: continue\n'));
+  assert.deepEqual(items, original);
+});
+
 test('CLI labels CRUD and name destination schemas work without key access', async t => {
   // Given a fresh profile configured for LOCAL to avoid directory requests.
   const f = await fixture(t);
@@ -354,7 +377,7 @@ test('doctor directory checks are optional, report availability failures as warn
   assert.deepEqual(await readFile(join(f.directory, 'state.sqlite')), database);
 });
 
-test('watch and receive progress show names beside full addresses without modifying stream protocol data', async t => {
+test('watch, receive progress and receive batches show names beside full addresses without modifying stream protocol data', async t => {
   // Given a cached personal label and a protocol account from a saved wallet index.
   const f = await fixture(t);
   const { parseAddress } = await import(moduleUrl('network/reader'));
@@ -367,9 +390,11 @@ test('watch and receive progress show names beside full addresses without modify
   const decorated = labels.decorate(page, 'LIVE');
   const watch = formatHumanResult(decorated, 'watch_read');
   const progress = formatHumanResult(labels.decorate({ event: 'receiving', address: A, index: 0, sendHash: '11'.repeat(32), amount: { raw: '1', atto: '0.000000001' } }, 'LIVE'), 'receive_progress');
+  const batch = formatHumanResult(labels.decorate({ results: [{ sourceAddress: A, transaction: {} }] }, 'LIVE'), 'receive_all');
   // Then full addresses and local names are visible; no global fetch was needed.
   assert.ok(watch.includes(`${A} (Savings [personal])`));
   assert.ok(progress.includes(`${A} (Savings [personal])`));
+  assert.ok(batch.includes(`${A} (Savings [personal])`));
   assert.deepEqual(decorated.events[0].data, data);
   assert.equal(f.requests, 0);
 });
