@@ -29,6 +29,7 @@ test('public operations on an empty wallet do not read credentials or query a gl
   assert.equal((await f.app.call('wallet_status')).initialized, false);
   assert.deepEqual(await f.app.call('balances_get'), { balances: [], total: { raw: '0', atto: '0' } });
   assert.deepEqual(await f.app.call('history_list', { event: 'transaction' }), { items: [], timedOut: false });
+  await assert.rejects(f.app.call('history_list', { event: 'transaction', cursor: 'previous-page' }), { code: 'INVALID_CURSOR' });
   assert.deepEqual(await f.app.call('receivables_list'), { items: [], timedOut: false });
   assert.equal(f.reads, 0);
 });
