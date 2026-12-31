@@ -411,7 +411,10 @@ export class AttoApplication {
       case 'representative_weight': return this.reader().voterWeight(args.address as string);
       case 'history_list': {
         const addresses = this.selectedAddresses(args);
-        if (!addresses.length) return { items: [], timedOut: false };
+        if (!addresses.length) {
+          if (args.cursor !== undefined) throw new AttoError('INVALID_CURSOR', 'Continuation cursors require address-specific transaction or entry history.');
+          return { items: [], timedOut: false };
+        }
         return this.reader().list({ ...args, addresses } as unknown as ListRequest);
       }
       case 'receivables_list': {
