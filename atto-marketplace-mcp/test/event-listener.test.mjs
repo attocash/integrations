@@ -51,12 +51,13 @@ async function fixture(t, serve, profileOverrides = {}) {
   const requests = [];
   const catalogHeaders = [];
   const server = createServer((req, res) => {
-    if (req.url === '/v1/discovery/event-types') {
+    if (req.method === 'GET' && req.url === '/v1/discovery/event-types') {
       catalogHeaders.push(req.headers.authorization);
       res.writeHead(200, {'content-type':'application/json'}); res.end(JSON.stringify({types:advertised})); return;
     }
-    const types = new URL(req.url, 'http://localhost').searchParams.get('types');
-    requests.push({path: req.url.split('?')[0], types, cursor: req.headers['last-event-id'], authorization: req.headers.authorization});
+    const url = new URL(req.url, 'http://localhost');
+    requests.push({method:req.method, path:url.pathname, types:url.searchParams.get('types'), accountId:url.searchParams.get('accountId'),
+      cursor:req.headers['last-event-id'], authorization:req.headers.authorization});
     serve(req, res, requests);
   });
   server.listen(0, '127.0.0.1');
@@ -344,6 +345,44 @@ test('periodic MCP reads resume after the last observed message and distinguish 
     assert.ok(catalogHeaders.every(value => value === undefined));
     assert.ok(!(await readdir(home)).some(name => name.startsWith('events-')));
   } finally { await client.close(); }
+});
+
+test('MCP discovery resumes anonymous public events without using account grants or listener state', {timeout:30_000}, async t => {
+  const removal = {id:'9007199254740993', type:'task.removed'};
+  const {home, requests, catalogHeaders, advertised} = await fixture(t, (_req, res, seen) => {
+    stream(res);
+    if (seen.length === 1) res.write(frame(removal));
+    else res.end(frame({...removal, id:'9007199254740994', accountId}));
+  });
+  const store = await MarketplaceProfileStore.open(home);
+  const client = new Client({name:'discovery-updates-test', version:'1.0.0'});
+  try {
+    const profile = store.getProfile('main');
+    store.writeSavedEventTypes(profile, []);
+    await client.connect(new StdioClientTransport({command:process.execPath, args:[command, '--home', home], stderr:'pipe'}));
+    const updates = args => client.callTool({name:'marketplace_discovery_updates', arguments:args});
+    for (const invalid of [{}, {types:[]}, {types:Array(257).fill('task.published')}, {types:['task.published'], accountId}]) {
+      assert.equal((await updates(invalid)).isError, true);
+    }
+    assert.equal(catalogHeaders.length, 0);
+    for (const types of [['application.hired'], ['task.published','application.hired'], [removal.type]]) {
+      assert.equal((await updates({types})).structuredContent.error.code, 'EVENT_SUBSCRIPTION');
+    }
+    assert.deepEqual(requests, []);
+
+    advertised.push({type:removal.type, audience:'PUBLIC'});
+    const types = ['task.published', removal.type];
+    const page = (await updates({types:[removal.type, ...types], limit:1})).structuredContent.result;
+    assert.deepEqual(page, {origin:profile.origin, types, events:[removal], nextAfter:removal.id, stopReason:'limit'});
+    const failure = await updates({types, after:page.nextAfter});
+    assert.equal(failure.structuredContent.error.code, 'MARKETPLACE_PROTOCOL');
+    assert.deepEqual(requests.map(r => r.cursor), [undefined,removal.id]);
+    assert.ok(requests.every(r => r.method === 'GET' && r.path === '/v1/discovery/events' && r.types === types.join(',')
+      && r.accountId === null && r.authorization === undefined));
+    assert.ok(catalogHeaders.length > 0 && catalogHeaders.every(value => value === undefined));
+    assert.deepEqual(store.readSavedEventTypes(profile), []);
+    assert.ok(!(await readdir(home)).some(name => name.startsWith('events-')));
+  } finally { store.close(); await client.close(); }
 });
 
 test('saved selections pause, replace the feed after enqueue, and resume the original checkpoint', {timeout:30_000}, async t => {

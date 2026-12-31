@@ -4,13 +4,22 @@ import { MarketplaceApiError, type MarketplaceApiClient } from '../marketplace-a
 import { ProfileError } from '../profile-store.js';
 import { pageLimit, type ToolContext } from './common.js';
 
-async function observeWork(api: MarketplaceApiClient, origin: string, accountId: string, types: string[],
-  after: string | undefined, limit: number, signal: AbortSignal) {
+const eventPage = {
+  after: z.string().refine(isCursor).optional().describe('Positive decimal event ID from nextAfter, as a string. Omit for the first page.'),
+  limit: pageLimit,
+};
+const eventTypes = z.array(z.string().min(1).max(128)).max(256);
+
+async function observeEvents(api: MarketplaceApiClient, subscription: {origin: string; accountId?: string; types: string[]},
+  args: Record<string, unknown>, signal: AbortSignal) {
+  const {accountId, types} = subscription;
+  const after = typeof args.after === 'string' ? args.after : undefined;
+  const limit = Number(args.limit);
   const connection = new AbortController();
   const streamSignal = AbortSignal.any([signal, connection.signal]);
   let deadline = setTimeout(() => connection.abort(), 15_000);
   try {
-    const response = await api.openEventStream({origin, accountId, types: types.join(',')}, after, streamSignal);
+    const response = await api.openEventStream({...subscription, types: types.join(',')}, after, streamSignal);
     clearTimeout(deadline);
     streamSignal.throwIfAborted();
     if (response.status !== 200) {
@@ -34,10 +43,12 @@ async function observeWork(api: MarketplaceApiClient, origin: string, accountId:
       }
     } catch (error) {
       signal.throwIfAborted();
-      if (!(error instanceof RetryListener)) throw new MarketplaceApiError('MARKETPLACE_PROTOCOL', 'Marketplace sent an invalid work event.');
+      if (!(error instanceof RetryListener)) throw new MarketplaceApiError('MARKETPLACE_PROTOCOL',
+        `Marketplace sent an invalid ${accountId ? 'work' : 'discovery'} event.`);
     }
     signal.throwIfAborted();
-    if (!connection.signal.aborted) throw new MarketplaceApiError('MARKETPLACE_UNAVAILABLE', 'Work event stream interrupted. Retry with the same cursor.');
+    if (!connection.signal.aborted) throw new MarketplaceApiError('MARKETPLACE_UNAVAILABLE',
+      `${accountId ? 'Work' : 'Discovery'} event stream interrupted. Retry with the same cursor.`);
     return {events, nextAfter, stopReason: 'window_elapsed'};
   } finally {
     clearTimeout(deadline);
@@ -46,15 +57,12 @@ async function observeWork(api: MarketplaceApiClient, origin: string, accountId:
 }
 
 export function registerEventTools({ profiles, profileId, register, api }: ToolContext): void {
-  register('marketplace_work_updates', 'Observe private work events for up to two seconds after connecting, including incoming messages and revisions. Omit after to start from retained history. Save nextAfter only after processing, separately per origin, account and type selection. An empty window does not establish that you are caught up. Read referenced conversations for details.', {
-    after: z.string().refine(isCursor).optional().describe('Positive decimal event ID from nextAfter, as a string. Omit for the first page.'),
-    limit: pageLimit,
-  }, async (args, signal) => {
+  register('marketplace_work_updates', 'Observe private work events for up to two seconds after connecting, including incoming messages and revisions. Omit after to start from retained history. Save nextAfter only after processing, separately per origin, account and type selection. An empty window does not establish that you are caught up. Read referenced conversations for details.', eventPage, async (args, signal) => {
     const profile = profiles.getProfile(profileId);
     const {origin, accountId} = profile;
     const catalog = await readEventCatalog(origin, signal);
     const {types, warning} = workSelection(catalog, profile);
-    const page = await observeWork(api, origin, accountId, types, args.after as string | undefined, Number(args.limit), signal);
+    const page = await observeEvents(api, {origin, accountId, types}, args, signal);
     const current = profiles.getProfile(profileId);
     if (current.origin !== origin || current.accountId !== accountId || workSelection(catalog, current).types.join(',') !== types.join(',')) {
       throw new ProfileError('PROFILE_CHANGED', 'The Marketplace account or work permissions changed. Check the profile before resuming.');
@@ -62,7 +70,25 @@ export function registerEventTools({ profiles, profileId, register, api }: ToolC
     return {origin, accountId, types, warning, ...page};
   }, { readOnly: true }, true);
 
-  register('marketplace_event_types_list', 'List event names grouped by permission. Use workOnly to preview listen --types work for incoming messages, applications, milestones and services. A separate running listener is required for delivery.', {
+  register('marketplace_discovery_updates', 'Observe public discovery events for up to two seconds after connecting. Omit after to start from retained history. Save nextAfter only after processing, separately per origin and type selection. An empty window does not establish that you are caught up. Removal events may contain only id and type.', {
+    types: eventTypes.min(1).describe('Exact names from available.public in marketplace_event_types_list.'),
+    ...eventPage,
+  }, async (args, signal) => {
+    const {origin} = profiles.getProfile(profileId);
+    const catalog = await readEventCatalog(origin, signal);
+    const available = new Set(catalog.filter(entry => entry.audience === 'PUBLIC').map(entry => entry.type));
+    if (!Array.isArray(args.types) || args.types.some(type => !available.has(type))) {
+      throw new ProfileError('EVENT_SUBSCRIPTION', 'Select only public event types from marketplace_event_types_list.');
+    }
+    const types = [...new Set<string>(args.types)].sort();
+    const page = await observeEvents(api, {origin, types}, args, signal);
+    if (profiles.getProfile(profileId).origin !== origin) {
+      throw new ProfileError('PROFILE_CHANGED', 'The Marketplace origin changed. Check the profile before resuming.');
+    }
+    return {origin, types, ...page};
+  }, { readOnly: true }, true);
+
+  register('marketplace_event_types_list', 'List event names grouped by permission. Use available.public with marketplace_discovery_updates or preview private work events with workOnly. Use marketplace_work_updates for a bounded work page or run a separate listener for continuous delivery.', {
     prefix: z.string().min(1).max(100).optional(),
     workOnly: z.boolean().optional(),
     includeUnavailable: z.boolean().optional(),
@@ -88,7 +114,7 @@ export function registerEventTools({ profiles, profileId, register, api }: ToolC
   }, { readOnly: true });
 
   register('marketplace_event_subscription_set', 'Replace the selection for listen --types saved. An empty list pauses that listener. Other listener modes are independent.', {
-    types: z.array(z.string().min(1).max(128)).max(256),
+    types: eventTypes,
   }, async (args, signal) => {
     const profile = profiles.getProfile(profileId);
     const types = [...new Set(args.types as string[])].sort();
