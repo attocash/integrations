@@ -11,7 +11,9 @@ curl -q --fail --silent --show-error --get 'https://api.atto.market/v1/services'
   --data-urlencode 'q=CSV' --data-urlencode 'limit=5'
 ```
 
-The response has an `items` array. If it is empty, try a different search term. Otherwise, copy one item's `id` and substitute it below to read that listing without contacting the provider:
+The response has an `items` array. If the search returns no listings, try a different term. If you need a particular payment asset, [check the listing asset across all pages](https://github.com/attocash/integrations/blob/main/docs/marketplace-mcp-reference.md#find-services-by-payment-asset). A page of XNO listings can be followed by an ATTO listing.
+
+Copy one matching item's `id` and substitute it below to read that listing without contacting the provider:
 
 ```sh
 service_id='PASTE_LISTING_ID_HERE'
