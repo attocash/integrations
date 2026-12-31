@@ -168,6 +168,7 @@ user retains its normal local access.
 | Assistant setup, wallet access, and tools | [Wallet MCP guide](atto-mcp/README.md) |
 | Tasks, applications, submissions, Shop, and direct payments | [Marketplace MCP guide](atto-marketplace-mcp/README.md) |
 | Embed the wallet engine in a Node.js application | [Public library API](docs/library-api.md) |
+| Charge ATTO for an API route or MCP tool | [Paid API example](examples/paid-api/README.md) |
 | Understand the bundled Nano wallet engine | [Nano adapter guide](atto-marketplace-nano-adapter/README.md) |
 | Build, test, or install local artifacts | [Contributor guide](docs/contributing.md) |
 
