@@ -54,6 +54,8 @@ test('personal labels support Unicode CRUD, uniqueness, external addresses, sear
   await app.call('labels_set', { index: 7, label: '  Savings  ' });
   await app.call('labels_set', { address: B, label: '家族 🏠' });
   await assert.rejects(app.call('labels_set', { address: C, label: 'sAVINGS' }), { code: 'LABEL_EXISTS' });
+  await app.call('labels_set', { address: B, label: 'Caf\u00e9' });
+  await assert.rejects(app.call('labels_set', { address: C, label: 'Cafe\u0301' }), { code: 'LABEL_EXISTS' });
   await app.call('labels_set', { address: A, label: 'SAVINGS' });
 
   // Then only local state changes, and names remain separate on other networks.

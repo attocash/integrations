@@ -8,7 +8,7 @@ import type { NetworkName } from '../wallet/types.js';
 // too, so invisible direction changes cannot disguise a payment destination.
 export const personalNameSchema = z.string().refine(value => !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value), 'Labels cannot contain control characters.')
   .transform(value => value.trim()).refine(value => [...value].length >= 1 && [...value].length <= 128, 'Labels must contain 1–128 characters after trimming.');
-export const nameKey = (name: string): string => name.trim().toLowerCase();
+export const nameKey = (name: string): string => name.trim().normalize('NFC').toLowerCase().normalize('NFC');
 export interface PersonalLabel { address: string; label: string }
 
 export class PersonalLabels {
