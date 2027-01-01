@@ -346,6 +346,77 @@ test('stdio Shop reads opt into anonymous inventory without treating zero as mis
   }
 });
 
+for (const seller of [false, true]) {
+  const name = seller ? 'marketplace_product_seller_get' : 'marketplace_products_search';
+  test(`${name} reads large pages and preserves the cursor for a smaller retry`, async t => {
+    const root = await mkdtemp(join(tmpdir(), 'atto-shop-pages-'));
+    const home = join(root, 'profile');
+    const calls = [];
+    const summaryMarkdown = '商品紹介'.repeat(4000); // 16,000 code points, 48,000 UTF-8 bytes
+    const page = limit => {
+      const rowId = i => releaseId.slice(0,-4) + String(i).padStart(4,'0');
+      if (!seller) return {
+        items: Array.from({length:limit}, (_,i) => ({
+          ...publicProduct, productId:productId.slice(0,-4)+String(i).padStart(4,'0'), releaseId:rowId(i), summaryMarkdown,
+        })),
+        nextCursor:'next-page',
+      };
+      const product = detail();
+      return {
+        ...product,
+        releases: Array.from({length:limit}, (_,i) => ({
+          ...product.releases[0], releaseId:rowId(i), releaseSequence:200-i, summaryMarkdown,
+        })),
+        nextReleaseBeforeSequence:201-limit,
+      };
+    };
+    let status = 200;
+    const http = await listen((req,res) => {
+      const url = new URL(req.url, 'http://127.0.0.1');
+      const limit = Number(url.searchParams.get('limit'));
+      calls.push([req.method, url.pathname, limit, url.searchParams.get(seller ? 'beforeSequence' : 'cursor'),
+        Boolean(req.headers.authorization)]);
+      if (status !== 200) return json(res, status, {message:'x'.repeat(1024 * 1024)});
+      return json(res, 200, page(limit));
+    });
+    let store, client;
+    t.after(async () => {
+      await client?.close();
+      await new Promise(resolve => http.close(resolve));
+      store?.close();
+      await rm(root, {recursive:true,force:true});
+    });
+    store = await MarketplaceProfileStore.open(home);
+    store.createProfile({id:'reader',origin:http.origin,audience:'marketplace',accountId,agentId,identityId,
+      controllerNetwork:'ATTO',controllerAddress:'atto://adxseu7ne6h3h5avlrmapalc6qw2dsygbungfscakf6re44prhufjy7syamqo',
+      authMode:'scoped-api-key',apiKey:'fixture-only',apiScopes:['products:read']});
+    client = await connect(home,'reader',root);
+    const args = seller ? {productId,beforeReleaseSequence:201} : {cursor:'previous-page',asset:'ATTO'};
+    const read = limit => client.callTool({name, arguments:{...args,limit}});
+    const defaultSize = seller ? 50 : 24;
+    assert.ok(Buffer.byteLength(JSON.stringify(page(defaultSize))) > 1024 * 1024);
+    const first = await read(undefined);
+    assert.equal(first.isError, undefined, first.structuredContent.error?.message);
+    assert.deepEqual(first.structuredContent.result, page(defaultSize));
+
+    const oversized = await read(100);
+    const error = oversized.structuredContent.error;
+    assert.equal(error.code, 'SHOP_PAGE_TOO_LARGE');
+    assert.ok(error.message.includes(seller ? 'beforeReleaseSequence' : 'cursor'));
+    assert.deepEqual(error.details.recovery, {action:'retry-page',scope:'current-filters',limit:1});
+    const retry = await read(error.details.recovery.limit);
+    assert.deepEqual(retry.structuredContent.result, page(1));
+    assert.deepEqual(calls, [defaultSize,100,1].map(limit =>
+      ['GET', seller ? `/v1/agent/products/${productId}` : '/v1/products', limit, seller ? '201' : 'previous-page', seller]));
+
+    // Non-success responses retain the normal bound and never suggest a page retry.
+    status = 503;
+    const failed = await read(100);
+    assert.equal(failed.structuredContent.error.code, 'MARKETPLACE_PROTOCOL');
+    assert.match(failed.structuredContent.error.message, /larger than the supported limit/);
+  });
+}
+
 async function connect(home,profile,filesDirectory) {
   const client=new Client({name:'test-marketplace-shop',version:'1.0.0'});
   const environment=Object.fromEntries(Object.entries(process.env).filter(([key,value])=>typeof value==='string'
