@@ -14,6 +14,10 @@ export interface PersonalLabel { address: string; label: string }
 export class PersonalLabels {
   constructor(private readonly store: StateStore) {}
   list(network: NetworkName): PersonalLabel[] {
+    return this.rows(network);
+  }
+
+  private rows(network: NetworkName, allowDuplicateNames = false): PersonalLabel[] {
     const rows = this.store.get<PersonalLabel[]>(`labels.personal.${network}`) ?? [];
     try {
       if (!Array.isArray(rows)) throw new Error();
@@ -21,7 +25,7 @@ export class PersonalLabels {
       const addresses = new Set<string>();
       for (const row of rows) {
         if (parseAddress(row.address).value !== row.address || personalNameSchema.parse(row.label) !== row.label
-          || names.has(nameKey(row.label)) || addresses.has(row.address)) throw new Error();
+          || (!allowDuplicateNames && names.has(nameKey(row.label))) || addresses.has(row.address)) throw new Error();
         names.add(nameKey(row.label)); addresses.add(row.address);
       }
       return rows;
@@ -41,7 +45,7 @@ export class PersonalLabels {
     });
   }
   remove(network: NetworkName, address: string): void {
-    this.store.transaction(() => this.store.set(`labels.personal.${network}`, this.list(network).filter(row => row.address !== address)));
+    this.store.transaction(() => this.store.set(`labels.personal.${network}`, this.rows(network, true).filter(row => row.address !== address)));
   }
   resolve(network: NetworkName, label: string): PersonalLabel {
     const row = this.list(network).find(row => nameKey(row.label) === nameKey(label));

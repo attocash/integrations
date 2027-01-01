@@ -77,6 +77,22 @@ test('personal labels support Unicode CRUD, uniqueness, external addresses, sear
   assert.equal(f.reads, 0);
 });
 
+test('legacy duplicate personal labels can be removed by exact address', async t => {
+  // Given labels saved before canonicalization, with NFC and NFD forms of one name.
+  const { app } = await fixture(t);
+  app.store.set('labels.personal.LIVE', [
+    { address: A, label: 'Caf\u00e9' },
+    { address: B, label: 'Cafe\u0301' },
+  ]);
+
+  // When listing the ambiguous names, then removing one by its exact address.
+  await assert.rejects(app.call('labels_list'), { code: 'INVALID_STATE' });
+  await app.call('labels_remove', { address: B });
+
+  // Then the remaining label is listable again.
+  assert.deepEqual((await app.call('labels_list')).items, [{ address: A }]);
+});
+
 test('invalid label inputs and target ambiguity fail before credentials or directory access', async t => {
   // Given a fresh profile.
   const f = await fixture(t);
