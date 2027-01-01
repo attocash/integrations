@@ -93,6 +93,32 @@ test('legacy duplicate personal labels can be removed by exact address', async t
   assert.deepEqual((await app.call('labels_list')).items, [{ address: A }]);
 });
 
+test('removing a legacy label succeeds while two other names still collide', async t => {
+  const { app, globalDirectory } = await fixture(t);
+  await globalDirectory.refresh();
+  const personal = new PersonalLabels(app.store);
+  const rows = [
+    { address: A, label: '\u1ea5' },
+    { address: B, label: '\u00e2\u0301' },
+    { address: C, label: 'a\u0302\u0301' },
+  ];
+  app.store.set('labels.personal.LIVE', rows);
+
+  // The write succeeded even though the two remaining names are still ambiguous.
+  const result = await app.call('labels_remove', { address: C });
+  assert.equal(result.removed, true);
+  assert.equal(result.address, C);
+  assert.equal(result.addressLabels[C].personal, undefined);
+  assert.equal(result.addressLabels[C].payoutFor[0].voterAddress, B);
+  assert.deepEqual(app.store.get('labels.personal.LIVE'), rows.slice(0, 2));
+  for (const { label } of rows.slice(0, 2)) {
+    assert.throws(() => personal.resolve('LIVE', label), { code: 'INVALID_STATE' });
+  }
+
+  await app.call('labels_remove', { address: B });
+  assert.deepEqual(personal.list('LIVE'), [rows[0]]);
+});
+
 test('invalid label inputs and target ambiguity fail before credentials or directory access', async t => {
   // Given a fresh profile.
   const f = await fixture(t);

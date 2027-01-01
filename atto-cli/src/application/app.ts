@@ -374,8 +374,11 @@ export class AttoApplication {
       }
       case 'labels_remove': {
         const address = args.address !== undefined ? parseAddress(args.address as string).value : this.address(args.index as number).address;
-        this.personal.remove(this.settings().network, address);
-        return { network: this.settings().network, address, removed: true };
+        const network = this.settings().network;
+        this.personal.remove(network, address);
+        // The removed address has no personal label. Other legacy names may still collide.
+        return { network, address, removed: true, addressLabels: this.labels.dictionary(network, [address], []),
+          globalDirectory: this.labels.status(network) };
       }
       case 'labels_get': {
         const address = args.address !== undefined ? parseAddress(args.address as string).value : this.address(args.index as number).address;

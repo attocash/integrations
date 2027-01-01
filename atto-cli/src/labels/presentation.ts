@@ -43,8 +43,8 @@ function searchKey(value: string): string {
 
 export class AddressLabels {
   constructor(private readonly personal: PersonalLabels, readonly global: GlobalDirectory) {}
-  dictionary(network: NetworkName, addresses: string[]) {
-    const personal = new Map(this.personal.list(network).map(row => [row.address, row.label]));
+  dictionary(network: NetworkName, addresses: string[], personalRows = this.personal.list(network)) {
+    const personal = new Map(personalRows.map(row => [row.address, row.label]));
     const { snapshot, status } = this.global.cached();
     const entries = network === 'LIVE' && snapshot ? [
       ...snapshot.addresses.map(value => ({ ...value, kind: 'address' as const })),
