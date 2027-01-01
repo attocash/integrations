@@ -25,6 +25,20 @@ export function configureHelp(program: Command, examples: Record<string, string>
     if (command.name() === 'history') command.registeredArguments[0]?.choices(['entry', 'transaction']).default('entry');
     if (command.name() === 'watch') command.registeredArguments[0]?.choices(['account', 'transaction', 'entry', 'receivable']);
     command.commands.forEach(child => visit(child, path));
+    if (command.commands.length) {
+      // Commander's implicit help only looks up the first word of a command path.
+      command.helpCommand(false).command('help [path...]')
+        .description('Display help for a command or nested subcommand')
+        .action((parts: string[]) => {
+          let target = command;
+          for (const part of parts) {
+            const next = target.commands.find(child => child.name() === part || child.aliases().includes(part));
+            if (!next) return target.error('Unknown command.', { code: 'commander.unknownCommand' });
+            target = next;
+          }
+          target.outputHelp();
+        });
+    }
   }
   visit(program);
   return () => failedCommand;
