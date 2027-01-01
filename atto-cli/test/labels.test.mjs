@@ -54,6 +54,8 @@ test('personal labels support Unicode CRUD, uniqueness, external addresses, sear
   await app.call('labels_set', { index: 7, label: '  Savings  ' });
   await app.call('labels_set', { address: B, label: '家族 🏠' });
   await assert.rejects(app.call('labels_set', { address: C, label: 'sAVINGS' }), { code: 'LABEL_EXISTS' });
+  await app.call('labels_set', { address: B, label: 'Caf\u00e9' });
+  await assert.rejects(app.call('labels_set', { address: C, label: 'Cafe\u0301' }), { code: 'LABEL_EXISTS' });
   await app.call('labels_set', { address: A, label: 'SAVINGS' });
 
   // Then only local state changes, and names remain separate on other networks.
@@ -73,6 +75,48 @@ test('personal labels support Unicode CRUD, uniqueness, external addresses, sear
   await app.call('labels_remove', { address: B });
   assert.equal((await app.call('labels_list')).items.length, 1);
   assert.equal(f.reads, 0);
+});
+
+test('legacy duplicate personal labels can be removed by exact address', async t => {
+  // Given labels saved before canonicalization, with NFC and NFD forms of one name.
+  const { app } = await fixture(t);
+  app.store.set('labels.personal.LIVE', [
+    { address: A, label: 'Caf\u00e9' },
+    { address: B, label: 'Cafe\u0301' },
+  ]);
+
+  // When listing the ambiguous names, then removing one by its exact address.
+  await assert.rejects(app.call('labels_list'), { code: 'INVALID_STATE' });
+  await app.call('labels_remove', { address: B });
+
+  // Then the remaining label is listable again.
+  assert.deepEqual((await app.call('labels_list')).items, [{ address: A }]);
+});
+
+test('removing a legacy label succeeds while two other names still collide', async t => {
+  const { app, globalDirectory } = await fixture(t);
+  await globalDirectory.refresh();
+  const personal = new PersonalLabels(app.store);
+  const rows = [
+    { address: A, label: '\u1ea5' },
+    { address: B, label: '\u00e2\u0301' },
+    { address: C, label: 'a\u0302\u0301' },
+  ];
+  app.store.set('labels.personal.LIVE', rows);
+
+  // The write succeeded even though the two remaining names are still ambiguous.
+  const result = await app.call('labels_remove', { address: C });
+  assert.equal(result.removed, true);
+  assert.equal(result.address, C);
+  assert.equal(result.addressLabels[C].personal, undefined);
+  assert.equal(result.addressLabels[C].payoutFor[0].voterAddress, B);
+  assert.deepEqual(app.store.get('labels.personal.LIVE'), rows.slice(0, 2));
+  for (const { label } of rows.slice(0, 2)) {
+    assert.throws(() => personal.resolve('LIVE', label), { code: 'INVALID_STATE' });
+  }
+
+  await app.call('labels_remove', { address: B });
+  assert.deepEqual(personal.list('LIVE'), [rows[0]]);
 });
 
 test('invalid label inputs and target ambiguity fail before credentials or directory access', async t => {

@@ -109,7 +109,7 @@ export const operations: readonly RegisteredOperation[] = [
     description: 'Deactivate a key index locally. This does not remove its keys or alter its network account.', schema: z.strictObject({ index }) },
   { name: 'labels_set', ...unrestrictedWrite, localOnly: true, idempotent: true,
     description: 'Save a personal name for an address or existing wallet index, scoped to this profile and network. Names are unique after trimming and case-insensitive matching. Available without spending approval; labels are untrusted text and never uploaded.', schema: z.strictObject({ ...labelTarget, label: personalNameSchema }).refine(oneLabelTarget, 'Choose exactly one address or index.') },
-  { name: 'labels_remove', ...unrestrictedWrite, localOnly: true, idempotent: true,
+  { name: 'labels_remove', ...unrestrictedWrite, localOnly: true, idempotent: true, skipLabelDecoration: true,
     description: 'Remove a personal label for an address or existing wallet index. Idempotent; available without spending approval. Existing payment request destinations remain pinned.', schema: z.strictObject(labelTarget).refine(oneLabelTarget, 'Choose exactly one address or index.') },
   { name: 'labels_get', ...read, skipLabelDecoration: true,
     description: 'Show personal and informational global address/voter labels for one address or saved index. refresh bypasses the global cache backoff. Sources and payout relationships remain distinct.', schema: z.strictObject({ ...labelTarget, refresh: z.boolean().optional() }).refine(oneLabelTarget, 'Choose exactly one address or index.') },
