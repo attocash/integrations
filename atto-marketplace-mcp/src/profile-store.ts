@@ -518,6 +518,14 @@ export class MarketplaceProfileStore {
     });
   }
 
+  // The exact preflight reservation is safe to remove only while no retry has claimed it for sending.
+  discardUnsentReview(identity: MutationIdentity, reservation: string): void {
+    if (JSON.parse(reservation).needsPreparation !== true) throw new ProfileError('RECOVERY_REQUIRED', 'The command may already have been sent.');
+    this.db.prepare(`DELETE FROM mutations
+      WHERE profile_id=? AND request_id=? AND request_hash=? AND state='PENDING' AND result_identity=?`)
+      .run(identity.profileId, identity.requestId, identity.requestHash, reservation);
+  }
+
   completeMutation(profileId: string, requestId: string, requestHash: string, resultIdentity: string): void {
     this.transaction(() => {
       const result = this.db.prepare(`UPDATE mutations SET state='COMPLETE',result_identity=?

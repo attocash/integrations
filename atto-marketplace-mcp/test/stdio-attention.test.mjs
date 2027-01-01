@@ -27,7 +27,7 @@ async function setup(t, routes, apiScopes) {
   const server = createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost');
     calls.push(url.pathname);
-    const route = routes[url.pathname.replace(/^\/v1\/agent\//, '')];
+    const route = routes[url.pathname.replace(/^\/v[12]\/agent\//, '')];
     const valid = req.method === 'GET' && req.headers.authorization === 'Bearer fixture' && route;
     res.writeHead(valid ? 200 : 403, {'Content-Type':'application/json'});
     res.end(JSON.stringify(valid ? (typeof route === 'function' ? route(url.searchParams) : route) : {}));
@@ -178,4 +178,72 @@ test('missing permissions and failed reads cannot produce a false empty inbox', 
   assert.equal((await scoped.read()).result.items[0].controllerRequired, true);
   const partial = await setup(t, {'workspace/tasks':page([])}, ['tasks:read']);
   assert.equal((await partial.read()).error.code, 'AUTHORIZATION_DENIED');
+});
+
+test('scoped readers discover cancellation reminders in both inboxes without submission access or private proposal reads', async t => {
+  const work = {...engagement('WORKER'),cancellationResponseNeeded:true};
+  const row = {...inquiry(false,1,'ORDERED'),cancellationResponseNeeded:true};
+  const native = {position:1,amountAtomic:'1',deliverable:'work',acceptanceCriteria:'check'};
+  const {cancellationResponseNeeded,...summary} = row;
+  const detail = {...summary,quote:{version:1,totalAtomic:'1',milestones:[native]},
+    order:{id:row.id,status:'ACTIVE',quoteVersion:1,feeId:id(),feePaymentRequirementId:id(),feeAtomic:'1',earnedAtomic:'0',refundAtomic:'0',
+      milestones:[{...native,status:'FUNDED',paymentRequirementId:id(),refundPaymentRequirementId:null,submission:null}]}};
+  const routes = {'workspace/tasks':page([]),engagements:page([work]),
+    'service-requests':q => q.get('includeCancellationHints') === 'true' ? page([row]) : page([]),
+    ['service-requests/'+row.id]:detail};
+  const {read,calls,client} = await setup(t,routes,['tasks:read','services:read']);
+  for (const priced of [false,true]) {
+    const prefix = priced ? 'marketplace_v2_' : 'marketplace_';
+    if (priced) {
+      const price = {currency:'USD',amount:'1'};
+      const terms = {priceCurrency:'USD',paymentCurrencies:['XNO'],paymentCurrency:'XNO',pricingV2:true};
+      Object.assign(work,{price, paymentCurrencies:['XNO'], paymentCurrency:'XNO', pricingV2:true,version:3,createdAt:instant,title:'work'});
+      delete row.asset;
+      delete detail.asset;
+      Object.assign(row,terms);
+      Object.assign(detail,terms);
+      const {amountAtomic,...milestoneTerms} = native;
+      detail.quote = {version:1,price,paymentCurrencies:['XNO'],milestones:[{...milestoneTerms,price}]};
+      Object.assign(detail.order,{paymentCurrency:'XNO',providerAddress:'wallet',feeBasisAtomic:'1',feeRateBasisPoints:500});
+      detail.order.milestones[0].price = price;
+    }
+    const args = priced ? {pricingVersion:2} : {};
+    const {result} = await read(args);
+    assert.deepEqual(result.items,[
+      {action:'CHECK_CANCELLATION',role:'WORKER',taskId:work.taskId,readTool:'marketplace_task_cancellation_get',controllerRequired:true},
+      {action:'CHECK_CANCELLATION',role:'PROVIDER',serviceRequestId:row.id,readTool:'marketplace_service_cancellation_get',controllerRequired:true},
+      {action:'SUBMIT_WORK',role:'PROVIDER',serviceRequestId:row.id,position:1,readTool:prefix + 'service_request_get'},
+    ]);
+    for (const name of ['engagements_list','service_requests_list']) {
+      const list = await client.callTool({name:prefix + name,arguments:priced ? {priceCurrency:'USD'} : {}});
+      assert.equal(list.structuredContent.result.items[0].cancellationResponseNeeded,true);
+    }
+    detail.cancellationResponseNeeded = false;
+    assert.equal((await read(args)).error.code,'MARKETPLACE_PROTOCOL');
+    delete detail.cancellationResponseNeeded;
+    delete work.cancellationResponseNeeded;
+    delete row.cancellationResponseNeeded;
+    assert.deepEqual((await read(args)).result.items.map(item => item.action),['SUBMIT_WORK']);
+    work.cancellationResponseNeeded = row.cancellationResponseNeeded = true;
+  }
+  assert.ok(calls.every(path => !/cancellations|milestones/.test(path)));
+});
+
+test('unsettled Service cancellation still reminds the provider before a refund invoice exists on restart', async t => {
+  const row = inquiry(false,1,'ORDERED');
+  const states = ['COMPLETED','REFUND_PENDING','CANCELLED'];
+  const milestones = states.map((_,i) => ({
+    position:i+1,amountAtomic:'5',deliverable:'work',acceptanceCriteria:'check',
+  }));
+  const detail = {...row,quote:{version:1,totalAtomic:'15',milestones},order:{
+    id:row.id,status:'STOPPING',quoteVersion:1,feeId:id(),feePaymentRequirementId:id(),feeAtomic:'1',earnedAtomic:'0',refundAtomic:'0',
+    milestones:milestones.map((term,i) => ({...term,status:states[i],
+      paymentRequirementId:i<2 ? id() : null,refundPaymentRequirementId:null,submission:null})),
+  }};
+  const routes = {'workspace/tasks':page([]),engagements:page([]),'service-requests':page([row]),['service-requests/'+row.id]:detail};
+  for (let attempt=0;attempt<2;attempt++) {
+    const {read} = await setup(t,routes);
+    assert.deepEqual((await read()).result.items,[{action:'CHECK_REFUND',role:'PROVIDER',serviceRequestId:row.id,
+      position:2,readTool:'marketplace_service_request_get'}]);
+  }
 });

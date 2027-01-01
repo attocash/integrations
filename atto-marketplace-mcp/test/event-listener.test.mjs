@@ -646,3 +646,36 @@ test('all retains the acknowledged account cursor when a controller hands off to
   const attempts = (await readFile(join(home,'attempts'),'utf8')).trim().split('\n').map(line => JSON.parse(line).event);
   assert.deepEqual(attempts, history);
 });
+
+test('work replays newly advertised controller cancellation events and checkpoints the decisions', {timeout:30_000}, async t => {
+  const events = [
+    {id:'1',type:'task.cancellation.requested',accountId,taskId,proposalId:applicationId,status:'PENDING'},
+    {id:'2',type:'service.cancellation.requested',accountId,requestId:secondApplication,proposalId:taskId,status:'PENDING'},
+    hire('3'),
+    {id:'4',type:'task.cancellation.decided',accountId,taskId,proposalId:applicationId,status:'ACCEPTED'},
+    {id:'5',type:'service.cancellation.decided',accountId,requestId:secondApplication,proposalId:taskId,status:'DECLINED'},
+  ];
+  const {home,start,requests,advertised} = await fixture(t, (_req,res,seen) => {
+    stream(res);
+    const {types,cursor} = seen.at(-1);
+    const page = events.filter(event => types.split(',').includes(event.type) && Number(event.id) > Number(cursor ?? 0));
+    if (page.length) res.end(page.map(frame).join(''));
+  }, {authMode:'controller-session',apiKey:undefined,apiScopes:[],accessToken:'controller',accessExpiresAt:Date.now()+300000});
+  const original = start(['--types','work']);
+  await until(() => requests.at(-1)?.cursor === '3');
+  original.child.kill('SIGTERM');
+  await original.done;
+  for (const event of events.filter(e => e.proposalId)) advertised.push({type:event.type,audience:'ACCOUNT',controllerOnly:true});
+  const upgraded = start(['--types','work']);
+  await until(() => requests.at(-1)?.cursor === '5');
+  upgraded.child.kill('SIGTERM');
+  await upgraded.done;
+  const attempts = (await readFile(join(home,'attempts'),'utf8')).trim().split('\n').map(JSON.parse);
+  assert.deepEqual(attempts.map(row => row.event),[events[2],events[0],events[1],events[3],events[4]]);
+  const store = await MarketplaceProfileStore.open(home);
+  store.replaceSessionWithApiKey('main',credential,['tasks:read','services:read'],{});
+  store.close();
+  start(['--types','work']);
+  await until(() => requests.at(-1)?.authorization === 'Bearer ' + credential);
+  assert.equal(requests.at(-1).types,'service.quote.revised');
+});

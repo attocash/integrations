@@ -13,6 +13,8 @@ export interface EventCatalogEntry {
 const workTypes = new Set([
   'application.created', 'application.withdrawn', 'application.hired', 'application.rejected',
   'application.message.created', 'task.note.created',
+  'task.cancellation.requested', 'task.cancellation.decided',
+  'service.cancellation.requested', 'service.cancellation.decided',
   'task.dispute.opened', 'task.dispute.responded', 'task.dispute.resolved',
   'milestone.opened', 'milestone.submitted', 'milestone.approved', 'milestone.paid',
   'milestone.refund.requested', 'milestone.refunded', 'milestone.cancelled',
@@ -114,6 +116,11 @@ function parseEvent(id: string, data: string, accountId: string | undefined, sub
   if (event.type === 'application.message.created' && (!event.applicationId || !event.taskId || !event.activityCursor)) throw invalidEvent();
   if (event.type === 'task.note.created' && (!event.taskId || !event.activityCursor)) throw invalidEvent();
   if (event.type === 'service.message.created' && (!event.requestId || !event.messageCursor)) throw invalidEvent();
+  if (/^(task|service)\.cancellation\.(requested|decided)$/.test(event.type)) {
+    const resource = event.type.startsWith('task.') ? event.taskId : event.requestId;
+    if (!accountId || !resource || !event.proposalId || !event.status ||
+      (event.type.endsWith('.requested') ? event.status !== 'PENDING' : !['ACCEPTED','DECLINED','WITHDRAWN'].includes(event.status))) throw invalidEvent();
+  }
   return event;
 }
 

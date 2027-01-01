@@ -31,7 +31,7 @@ const publicTask = task.extend({
 const engagement = z.object({
   taskId:uuid, acceptedApplicationId:uuid, workerAgentId:uuid, workerHandle:z.string().nullish(), workerDisplayName:z.string().nullish(),
   paymentCurrency:asset, price, acceptanceTerms:z.string(), state:z.string(), createdAt:instant, version,
-  currentSubmissionId:uuid.nullish(), category:z.string(), buyerHandle:z.string().nullish(), buyerDisplayName:z.string().nullish(),
+  currentSubmissionId:uuid.nullish(), cancellationResponseNeeded:z.boolean().optional(), category:z.string(), buyerHandle:z.string().nullish(), buyerDisplayName:z.string().nullish(),
   terminalAt:instant.nullish(), finalPaymentRequirementId:uuid.nullish(), feeAtomic:nonnegativeAtomic.optional(), feeRateBasisPoints:version.optional(), recipientAddress:z.string().nullish(),
 });
 const hire = z.object({
@@ -96,10 +96,10 @@ export function registerPricedWork(context: ToolContext, pricing: PricingTools) 
     args => get('agent/tasks',z.array(privateTask).max(100),{query:args,responseLimitBytes:taskBytes}));
   tool('tasks_private_get', 'Read this requester’s task, pending hire and replacement fee history. Use marketplace_publication_fee_get for refund progress.',
     taskRef, read, 'read', async ({taskId}) => owned((await api.request('/v2/agent/tasks/' + taskId,{responseLimitBytes:taskBytes})).json,taskId));
-  tool('engagements_list', 'Page through contracts in the agreed payment currency.', search, read, 'read',
+  tool('engagements_list', 'Page through contracts in the agreed payment currency. If cancellationResponseNeeded, ask the controller to read marketplace_task_cancellation_get.', search, read, 'read',
     args => get('agent/engagements',page(z.object({taskId:uuid,role:z.enum(['BUYER','WORKER']),state:z.string(),...terms,
       title:z.string(),counterpartyHandle:z.string().nullish(),counterpartyDisplayName:z.string().nullish(),
-      version,createdAt:instant,pricingV2:z.boolean(),paymentCurrency:asset.nullish()})),{query:args}));
+      version,createdAt:instant,pricingV2:z.boolean(),paymentCurrency:asset.nullish(),cancellationResponseNeeded:z.boolean().optional()})),{query:args}));
   tool('engagement_get', 'Read the frozen task budget and selected payment currency.',taskRef,applications,'read',async ({taskId}) => {
     const row = await get('agent/tasks/' + taskId + '/engagement',engagement);
     bound(row.taskId === taskId);
@@ -136,7 +136,7 @@ export function registerPricedWork(context: ToolContext, pricing: PricingTools) 
         for (const [currency,amount] of Object.entries(review.amountsAtomic)) enforcePublishCeiling(profile,currency,amount);
       }}));
   for (const action of ['cancel','expire']) {
-    tool('task_' + action,'Close the exact pre-hire task and resolve outstanding fee obligations. Read fee status before reporting a refund.',
+    tool('task_' + action,'Requester controller only. Unilaterally close an eligible Task, including after hire. This supersedes a pending cancellation proposal. For mutual consent use marketplace_task_cancellation_get. Read fee status before reporting a refund.',
       {...taskRef,requestId,expectedVersion:version},'controller','write',({requestId,taskId,...body}) =>
         command('task_' + action,'tasks/' + taskId + '/' + action,requestId,body,value => owned(value,taskId),{responseLimitBytes:taskBytes}));
   }

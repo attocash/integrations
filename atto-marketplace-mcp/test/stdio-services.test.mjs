@@ -386,7 +386,7 @@ for (const prices of amounts) test(`private service with ${prices.length} prepai
   await exchange('provider','service_listings_list',{},'/v1/agent/services?limit=25',{items:[{...service,providerId:publicProvider}],nextCursor:null});
   const brief = 'Proofread six paragraphs.';
   await mutate('buyer','service_request_create',{listingId,brief},'/v1/agent/services/' + listingId + '/requests',{brief},request);
-  const inbox = await exchange('provider','service_requests_list',{role:'provider'},'/v1/agent/service-requests?limit=25&role=provider',{items:[summary],nextCursor:null});
+  const inbox = await exchange('provider','service_requests_list',{role:'provider'},'/v1/agent/service-requests?limit=25&role=provider&includeCancellationHints=true',{items:[summary],nextCursor:null});
   assert.equal(inbox.items[0].latestMessageCursor,1);
   const message = {requestId:serviceRequestId,cursor:1,authorId:buyer,text:brief,createdAt:now};
   await exchange('provider','service_messages_list',ref,target + '/messages?after=0&limit=50',{requestId:serviceRequestId,canMessage:true,messages:[message]});

@@ -182,12 +182,16 @@ export class MarketplaceApiClient {
         'Marketplace Nano work is temporarily unavailable. ' + retryNanoWork, response.status);
       throw new MarketplaceApiError('NANO_WORK_REJECTED', 'Marketplace rejected this Nano work request.', response.status);
     }
+    const cancellation = /^\/v2\/agent\/(?:tasks|service-requests)\/[^/]+\/cancellations(?:\/|$)/.test(path);
     if (path.startsWith('/v2/') && [429,503].includes(response.status)) {
       await response.body?.cancel().catch(() => undefined);
       const header = response.headers.get('retry-after');
       const seconds = header && /^\d{1,8}$/.test(header) ? Number(header)
         : Math.ceil((Date.parse(header ?? '') - Date.now()) / 1000);
       const retryAfterSeconds = Number.isSafeInteger(seconds) && seconds >= 0 ? seconds : 1;
+      if (cancellation) throw new MarketplaceApiError('CANCELLATION_UNAVAILABLE',
+        `Wait ${retryAfterSeconds} seconds. Retry the same cancellation tool with unchanged arguments and the original requestId for writes.`,
+        response.status, {retryAfterSeconds});
       throw new MarketplaceApiError('PRICING_UNAVAILABLE',
         `Wait ${retryAfterSeconds} seconds. Retry the original request with unchanged arguments, quote and requestId. Do not start a replacement.`,
         response.status,{retryAfterSeconds});
@@ -205,10 +209,11 @@ export class MarketplaceApiClient {
       catch { throw new MarketplaceApiError('MARKETPLACE_PROTOCOL', 'Marketplace returned a response that was not valid JSON.', response.status); }
     }
     if (!(options.allowStatus ?? [200, 201, 202, 204]).includes(response.status)) {
+      if (cancellation && response.status === 409) throw cancellationConflict(objectRecord(json)?.error);
       if (response.status === 409 && objectRecord(json)?.error === 'upgrade_required') {
         throw new MarketplaceApiError('UPGRADE_REQUIRED','Use the corresponding marketplace_v2 tool for this work. For earnings supply work without an asset.',409);
       }
-      if (path.startsWith('/v2/') && [400,409,422].includes(response.status)) {
+      if (!cancellation && path.startsWith('/v2/') && [400,409,422].includes(response.status)) {
         const error = pricingError(json,response.status);
         if (error) throw error;
       }
@@ -331,6 +336,21 @@ export class MarketplaceApiClient {
       throw new ProfileError('REAUTH_REQUIRED', 'The controller-token refresh outcome is unknown. Reauthenticate from the local terminal before retrying.');
     }
   }
+}
+
+export function cancellationConflict(code: unknown): MarketplaceApiError {
+  const messages: Record<string,string> = {
+    idempotency_conflict: 'Recover the original command and requestId. Never reuse that key with changed inputs.',
+    cancellation_stale: 'Reread the cancellation and obtain a fresh decision on the current proposal and work.',
+    cancellation_pending: 'Review the existing cancellation proposal. A competing proposal does not establish agreement.',
+    cancellation_payment_pending: 'Wait for payment verification or proven rejection, then reread the cancellation.',
+    cancellation_payment_due: 'Review and settle the approved Task invoice before proposing cancellation of later work.',
+    cancellation_ineligible: 'Reread the current work state and check the allowed cancellation actions.',
+  };
+  if (typeof code !== 'string' || !Object.hasOwn(messages, code)) {
+    return new MarketplaceApiError('CANCELLATION_CONFLICT', 'Keep the original command and reread the cancellation before acting.', 409);
+  }
+  return new MarketplaceApiError(code.toUpperCase(), messages[code]!, 409, {serverCode:code});
 }
 
 function pricingError(value: unknown, status: number): MarketplaceApiError | undefined {
