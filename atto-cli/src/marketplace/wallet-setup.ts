@@ -7,6 +7,7 @@ import { parseAddress } from '../domain/address.js';
 import { amountRaw } from '../domain/amount.js';
 import { AttoError } from '../domain/errors.js';
 import { formatSpendingPolicy, validateSpendingPolicy } from '../spending/authority.js';
+import { formatRecipientAllowlist } from '../spending/destination.js';
 import { SpendLedger, type LimitsProposal, type McpAccess } from '../spending/ledger.js';
 import { assertPrivatePermissionsBatch } from '../storage/private-permissions.js';
 import { inspectWalletProfile, type WalletProfile } from '../storage/profiles.js';
@@ -29,6 +30,7 @@ export interface MarketplaceWalletSetupSnapshot {
   policy: SpendingPolicy;
   pool: AccountPool;
   messageSigningIndexes: number[];
+  recipientAllowlist: string[] | null;
   receiveIndexes: number[];
   authorityRevision: number;
   proposal: LimitsProposal | null;
@@ -65,7 +67,8 @@ function snapshot(store: StateStore, index: number): MarketplaceWalletSetupSnaps
     directory: store.directory, profile: inspectWalletProfile(store.directory), address: address.address, index,
     fingerprint: identity.fingerprint, network: `atto:${settings.network.toLowerCase() as Lowercase<NetworkName>}`,
     identity, settings, addresses, policy, access: ledger.mcpAccess(), pool: ledger.pool(),
-    messageSigningIndexes: ledger.messageSigningIndexes(), receiveIndexes: receiveIndexes(store), authorityRevision, proposal: ledger.proposal(),
+    messageSigningIndexes: ledger.messageSigningIndexes(), recipientAllowlist: ledger.recipientAllowlist(),
+    receiveIndexes: receiveIndexes(store), authorityRevision, proposal: ledger.proposal(),
     formattedLimits: formatSpendingPolicy(policy),
   };
 }
@@ -230,19 +233,23 @@ export async function prepareMarketplacePayments(options: {
   }
   const requested = mode === 'login-only' ? {
     policy: before.policy, access: before.access, pool: before.pool, messageSigningIndexes: before.messageSigningIndexes,
+    recipientAllowlist: before.recipientAllowlist,
   } : resume ? {
     policy, access: resume.access, pool: resume.pool ?? before.pool, messageSigningIndexes: resume.messageSigningIndexes ?? [],
+    recipientAllowlist: resume.recipientAllowlist === undefined ? before.recipientAllowlist : resume.recipientAllowlist,
   } : {
     policy, access: 'spend' as const,
     pool: before.pool.indexes.includes(before.index) ? before.pool
       : { ...before.pool, indexes: [...before.pool.indexes, before.index].sort((a, b) => a - b) },
     messageSigningIndexes: before.messageSigningIndexes,
+    recipientAllowlist: before.recipientAllowlist,
   };
   if (requested.pool.indexes.length > 100) {
     throw new AttoError('INVALID_POOL', 'The native payment pool already has 100 accounts. Review its pool in advanced wallet setup before adding this selected account.');
   }
   const changesAuthority = !isDeepStrictEqual(requested, {
     policy: before.policy, access: before.access, pool: before.pool, messageSigningIndexes: before.messageSigningIndexes,
+    recipientAllowlist: before.recipientAllowlist,
   });
   const check = (store: StateStore): void => {
     assertSnapshot(store, before);
@@ -272,7 +279,7 @@ export async function prepareMarketplacePayments(options: {
         let approvalSnapshot = before;
         const proposal = resume ?? await application.store.withWalletLock(async () => {
           check(application.store);
-          const proposed = application.ledger.proposePolicy(policy, 'spend', proposalWallet(before), requested.pool, requested.messageSigningIndexes);
+          const proposed = application.ledger.proposePolicy(policy, 'spend', proposalWallet(before), requested.pool, requested.messageSigningIndexes, requested.recipientAllowlist);
           approvalSnapshot = snapshot(application.store, before.index);
           return proposed;
         });
@@ -300,11 +307,12 @@ function proposalMatchesPaymentMode(before: MarketplaceWalletSetupSnapshot, prop
     && proposal.baseRevision === before.authorityRevision && Date.now() < proposal.expiresAt
     && (mode === 'limited' ? marketplaceSpendingPolicyBounded(proposal.policy) : mode === 'unlimited' && !marketplaceSpendingPolicyBounded(proposal.policy))
     && (proposal.pool ?? before.pool).indexes.includes(before.index)
-    && isDeepStrictEqual(proposal.messageSigningIndexes ?? [], before.messageSigningIndexes);
+    && isDeepStrictEqual(proposal.messageSigningIndexes ?? [], before.messageSigningIndexes)
+    && (proposal.recipientAllowlist === undefined || isDeepStrictEqual(proposal.recipientAllowlist, before.recipientAllowlist));
 }
 
 function marketplacePaymentReview(before: MarketplaceWalletSetupSnapshot, requested: {
-  policy: SpendingPolicy; access: McpAccess; pool: AccountPool; messageSigningIndexes: number[];
+  policy: SpendingPolicy; access: McpAccess; pool: AccountPool; messageSigningIndexes: number[]; recipientAllowlist: string[] | null;
 }, mode: MarketplacePaymentMode, resume: LimitsProposal | null, changesAuthority: boolean, previousChanged: boolean): string {
   const enablesSpend = before.access === 'read-only' && requested.access === 'spend';
   const pending = before.proposal?.status === 'pending' ? before.proposal : null;
@@ -312,6 +320,8 @@ function marketplacePaymentReview(before: MarketplaceWalletSetupSnapshot, reques
     + (previousChanged ? 'Previous pending native settings changed or expired; the current terms require fresh approval.\n' : '')
     + (mode === 'login-only' ? `Login only: native payment settings stay unchanged.\nCurrent limits: ${before.formattedLimits}\n`
       : `Native payment access: ${before.access} → ${requested.access}\nCurrent limits: ${before.formattedLimits}\nRequested limits: ${formatSpendingPolicy(requested.policy)}\n`)
+    + `Approved ATTO recipients: ${formatRecipientAllowlist(before.recipientAllowlist)}\n`
+    + (!isDeepStrictEqual(before.recipientAllowlist, requested.recipientAllowlist) ? `Requested ATTO recipients: ${formatRecipientAllowlist(requested.recipientAllowlist)}\n` : '')
     + (mode === 'unlimited' ? 'Unlimited spending permits the available balance, including future deposits, to be spent.\n' : '')
     + (enablesSpend ? `Native payments become enabled for pool indexes ${requested.pool.indexes.join(', ')}; consolidation ${requested.pool.consolidate ? 'enabled' : 'disabled'}.\n`
       : !isDeepStrictEqual(before.policy,requested.policy) ? `Shared native spending limits apply to pool indexes ${requested.pool.indexes.join(', ')}; consolidation ${requested.pool.consolidate ? 'enabled' : 'disabled'}.\n` : '')
@@ -320,9 +330,13 @@ function marketplacePaymentReview(before: MarketplaceWalletSetupSnapshot, reques
     + (resume ? `${previousChanged ? 'Approve the current pending native settings' : 'Resume the exact existing pending native settings'}, expiring ${new Date(resume.expiresAt).toISOString()}.\n` : '')
     + (pending && !resume && changesAuthority ? `This replaces the existing pending native settings only after approval.\n`
       + `Pending native settings to replace: access ${pending.access}; ${formatSpendingPolicy(pending.policy)}; payment pool indexes ${(pending.pool ?? before.pool).indexes.join(', ')}; consolidation ${(pending.pool ?? before.pool).consolidate ? 'enabled' : 'disabled'}; expires ${new Date(pending.expiresAt).toISOString()}.\n`
-      + ((pending.messageSigningIndexes ?? []).length ? `Pending generic message signing indexes to replace: ${pending.messageSigningIndexes!.join(', ')}.\n` : '') : '')
+      + ((pending.messageSigningIndexes ?? []).length ? `Pending generic message signing indexes to replace: ${pending.messageSigningIndexes!.join(', ')}.\n` : '')
+      + (pending.recipientAllowlist !== undefined && !isDeepStrictEqual(pending.recipientAllowlist, before.recipientAllowlist)
+        ? `Pending ATTO recipients to replace: ${formatRecipientAllowlist(pending.recipientAllowlist)}\n` : '') : '')
     + (previousChanged && pending && !resume && !changesAuthority ? `Current pending native settings remain unchanged: access ${pending.access}; ${formatSpendingPolicy(pending.policy)}; payment pool indexes ${(pending.pool ?? before.pool).indexes.join(', ')}; consolidation ${(pending.pool ?? before.pool).consolidate ? 'enabled' : 'disabled'}; expires ${new Date(pending.expiresAt).toISOString()}.\n`
-      + ((pending.messageSigningIndexes ?? []).length ? `Current pending generic message signing indexes: ${pending.messageSigningIndexes!.join(', ')}.\n` : '') : '')
+      + ((pending.messageSigningIndexes ?? []).length ? `Current pending generic message signing indexes: ${pending.messageSigningIndexes!.join(', ')}.\n` : '')
+      + (pending.recipientAllowlist !== undefined && !isDeepStrictEqual(pending.recipientAllowlist, before.recipientAllowlist)
+        ? `Current pending ATTO recipients: ${formatRecipientAllowlist(pending.recipientAllowlist)}\n` : '') : '')
     + (mode !== 'login-only' ? 'These limits and payment history are shared with CLI payments.\n' : '');
 }
 

@@ -185,6 +185,7 @@ access and public network data; it does not sign, publish, or repair the wallet.
 | `WALLET_CREDENTIAL_MISSING` | Verify the selected profile and credential access. Preserve the profile and pending payments; do not reset it to fix password-store access. |
 | A payment times out or is interrupted | Inspect `atto journal show REQUEST_ID`; retry with the original ID and details. |
 | `SPENDING_LIMIT` or `POOL_BUSY` | Check `atto limits status`, `atto pool status`, and unfinished payments before retrying. |
+| `RECIPIENT_NOT_APPROVED` | Check the approved ATTO recipient list with `atto limits status`. Approve the destination locally, or use `--recipients any` to remove the restriction. |
 | CLI works but MCP fails | Run the MCP `doctor` tool; the server may have a different profile or launch environment. |
 
 [Full diagnostic behavior and remediation](https://github.com/attocash/integrations/blob/main/docs/cli-reference.md#diagnostics).
@@ -196,6 +197,7 @@ terminal; changes require interactive review and confirmation:
 
 ```sh
 atto limits set --per-payment 1 --daily 10
+atto limits set --recipients FULL_MERCHANT_ADDRESS
 atto limits status
 ```
 
@@ -218,7 +220,10 @@ atto --data-dir /absolute/path/to/profile limits set --access spend --per-paymen
 MCP may propose changes; only local terminal approval applies them. `limits set`
 preserves the existing access mode unless you change it. `limits clear` preserves
 access too, so clearing caps on a wallet with MCP spending enabled allows
-unlimited sends. Message signing requires separate approved indexes. These
+unlimited sends. Message signing requires separate approved indexes. An optional
+recipient allowlist, approved in the same local review, restricts outgoing ATTO
+payments to those addresses; `--recipients none` pauses outgoing payments.
+Existing profiles keep paying any address until a list is approved. These
 controls govern this wallet's tools; programs running as the same OS user can
 access the OS password store subject to its permissions.
 

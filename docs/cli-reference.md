@@ -405,6 +405,9 @@ interactive terminal; reading them does not:
 ```sh
 atto limits set --per-payment 10 --daily 25
 atto limits set --input '{"perRequest":{"amount":"10","unit":"ATTO"},"rolling":[{"days":1,"amount":"25","unit":"ATTO"},{"days":7,"amount":"100","unit":"ATTO"}]}'
+atto limits set --recipients FULL_MERCHANT_ADDRESS
+atto limits set --recipients none
+atto limits set --recipients any
 atto limits status
 atto limits clear
 ```
@@ -440,11 +443,25 @@ are preserved, and `--daily` replaces only the rolling 24-hour rule. Advanced
 Pool configuration also preserves omitted settings; use `--no-consolidate` to
 disable consolidation explicitly.
 
+Recipient allowlists are a separate locally approved setting. Existing profiles
+keep paying any ATTO address until the owner approves a list. `--recipients`
+accepts comma-separated canonical addresses, `none` to pause outgoing ATTO
+payments, or `any` to remove the restriction. The review shows every full public
+address. Amount-only changes preserve the active list. `limits clear` also
+preserves approved recipients. An empty list pauses outgoing payments, including
+label and Marketplace ATTO sends, while incoming payments and confirmed-receipt
+recovery stay available. Pausing is local authorization, not cancellation of a
+payment already handed to Marketplace for publication. The wallet checks the
+resolved destination after label or index lookup and again before signing or
+publishing an unfinished payment. An absent setting or `null` allows any
+recipient. An empty list pauses outgoing payments. A malformed list fails closed.
+
 `limits set` preserves the existing MCP access mode unless you supply
 `--access read-only` or `--access spend`. `limits clear` also preserves that mode;
 if MCP already has spending access, clearing its limits permits unlimited sends.
 It also preserves message-signing grants; revoke those with
 `atto limits set --message-signing-indexes none`.
+It also preserves the approved recipient list.
 To enable MCP with a bounded policy explicitly:
 
 ```sh
@@ -454,12 +471,14 @@ atto --data-dir /absolute/path/to/profile limits set --access spend \
 
 MCP `limits_propose` and generic `atto call limits_propose` **only propose** a change.
 They cannot apply it. `limits_propose` also accepts `pool` with `indexes` and
-`consolidate`, and `messageSigningIndexes`; omitting either preserves its current
-setting. `limits_get` returns the active policy, usage, `mcpAccess`, pool,
-message-signing indexes, and current proposal.
+`consolidate`, `messageSigningIndexes`, and `recipientAllowlist`; omitting any of
+those preserves its current setting. `recipientAllowlist` is `null` for any
+address, `[]` to pause outgoing payments, or up to 100 canonical ATTO addresses.
+`limits_get` returns the active policy, usage, `mcpAccess`, pool,
+message-signing indexes, approved ATTO recipients, and current proposal.
 
 The proposal response also includes `approval.changes`: changed `access`, `policy`,
-`pool`, and `messageSigningIndexes` settings with `from` and `to` values.
+`pool`, `messageSigningIndexes`, and `recipientAllowlist` settings with `from` and `to` values.
 Source-pool approval is separate from spending access and amount limits; adding
 another sending account does not necessarily change either. An unlimited policy
 means no amount cap.

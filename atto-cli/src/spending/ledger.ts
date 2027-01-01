@@ -6,7 +6,7 @@ import type { StateStore } from '../storage/state.js';
 import type { AccountPool, SpendingPolicy, SpendingRule } from '../wallet/types.js';
 import type { AttoPaymentNetwork } from './atto-x402.js';
 import { DAY_MS, SpendingAuthority, type LimitsProposal, type McpAccess, type ProposalWallet } from './authority.js';
-import { validateDestinationBinding, type DestinationBinding } from './destination.js';
+import { validateDestinationBinding, type DestinationBinding, type RecipientAllowlist } from './destination.js';
 import { paymentMetadataSchema, validateNativeCandidate, validatePaymentPlan, type ConsolidationStep, type PaymentMetadata, type PaymentPlan } from './journal.js';
 
 export type { ConsolidationStep, PaymentMetadata, PaymentPlan } from './journal.js';
@@ -77,12 +77,15 @@ export class SpendLedger {
   mcpAccess(): McpAccess { return this.authority.mcpAccess(); }
   pool(): AccountPool { return this.authority.pool(); }
   messageSigningIndexes(): number[] { return this.authority.messageSigningIndexes(); }
+  recipientAllowlist(): RecipientAllowlist { return this.authority.recipientAllowlist(); }
   authorityRevision(): number { return this.authority.revision(); }
 
   proposePolicy(policy: SpendingPolicy, access: McpAccess, wallet: ProposalWallet, pool = this.pool(),
-    messageSigningIndexes = this.messageSigningIndexes()): LimitsProposal {
-    return this.authority.proposePolicy(policy, access, wallet, pool, messageSigningIndexes);
+    messageSigningIndexes = this.messageSigningIndexes(), recipientAllowlist = this.recipientAllowlist()): LimitsProposal {
+    return this.authority.proposePolicy(policy, access, wallet, pool, messageSigningIndexes, recipientAllowlist);
   }
+
+  assertRecipientAllowed(destination: string): void { this.authority.assertRecipientAllowed(destination); }
 
   proposal(): LimitsProposal | null { return this.authority.proposal(); }
   reviewProposal(id: string, wallet: ProposalWallet): LimitsProposal { return this.authority.reviewProposal(id, wallet); }
@@ -159,6 +162,7 @@ export class SpendLedger {
         }
         return existing;
       }
+      this.assertRecipientAllowed(request.destination);
       this.assertAllowance(raw, request.createdAt, records);
       const record: SendRecord = { ...request, raw, status: 'reserved' };
       records.push(record);
@@ -198,6 +202,7 @@ export class SpendLedger {
         }
         return current;
       }
+      this.assertRecipientAllowed(request.destination);
       this.assertAllowance(raw, request.createdAt, records);
       const record: SendRecord = { ...request, raw, status: 'reserved' };
       records.push(record);
@@ -368,6 +373,7 @@ export class SpendLedger {
       mcpAccess: this.mcpAccess(),
       pool: this.pool(),
       messageSigningIndexes: this.messageSigningIndexes(),
+      recipientAllowlist: this.recipientAllowlist(),
       proposal: this.proposal(),
       pendingRaw: this.pendingTotal(records).toString(),
       perRequest: policy.perRequest ? { ...policy.perRequest, limitRaw: amountRaw(policy.perRequest.amount, policy.perRequest.unit, true) } : null,

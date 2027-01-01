@@ -27,15 +27,20 @@ it does not change limits or grant access. For example:
 ```
 
 `limits_get` shows the current policy, usage, `mcpAccess`, pool, message-signing
-indexes, and proposal status. Message-signing indexes start empty. Omitting `pool`
-or `messageSigningIndexes` from `limits_propose` preserves those current settings.
-Read-only MCP can propose pool and signing-grant changes. Approval derives any
-newly granted indexes without activating them for automatic receiving.
+indexes, approved ATTO recipients, and proposal status. Message-signing indexes
+start empty. Existing profiles allow any ATTO recipient until the owner approves
+a list. Omitting `pool`, `messageSigningIndexes`, or `recipientAllowlist` from
+`limits_propose` preserves those current settings. `recipientAllowlist` accepts
+up to 100 canonical addresses, `[]` to pause outgoing ATTO payments, or `null`
+to allow any address. Read-only MCP can propose pool, signing-grant, and
+recipient-list changes. Approval derives any newly granted indexes without
+activating them for automatic receiving. The assistant cannot apply a recipient
+list; a human must approve the exact addresses in a local terminal.
 
 `limits_propose` returns the immutable `proposal` and public `approval` guidance:
 
-- `approval.changes` contains only changed `access`, `policy`, `pool`, and
-  `messageSigningIndexes` settings,
+- `approval.changes` contains only changed `access`, `policy`, `pool`,
+  `messageSigningIndexes`, and `recipientAllowlist` settings,
   each with `from` and `to` values. Adding a source account can require approval
   even when spending access and amount limits are already approved. An unlimited
   policy means no amount cap; MCP spending access is a separate setting.
@@ -80,7 +85,12 @@ Marketplace MCP uses the selected native wallet’s external-transfer grant and 
 Limits apply to all CLI and MCP sends in that profile, across every derived
 address and including ordinary payments to owned addresses. Internal transfers
 within an approved consolidation plan are excluded; the final payment counts
-once. Policies use `ATTO` or
+once. An approved recipient allowlist also applies to those sends, including
+payments by personal label and Marketplace ATTO relays. The wallet checks the
+resolved destination. An absent setting or `null` allows any recipient. An empty
+list pauses outgoing payments. A malformed list fails closed. Incoming
+payments and recovery of an already confirmed receipt stay available. Pausing
+does not cancel a payment already handed to Marketplace. Policies use `ATTO` or
 `RAW`; USD sends consume their converted RAW amount. Receiving and representative
 changes do not consume a sending allowance. A policy with `perRequest: null` and
 `rolling: []` is unlimited if explicitly approved. MCP cannot approve its own

@@ -88,6 +88,7 @@ export class RelayPayments {
           throw new AttoError('REQUEST_CONFLICT', 'This request ID belongs to another wallet operation or relay mode.');
         }
         if (!existing) {
+          this.ctx.ledger.assertRecipientAllowed(terms.recipientAddress);
           // Validate pool, account fencing, and availability before persisting a reservation.
           this.ctx.ledger.assertAccountAvailable(request.index);
           this.ctx.wallet.requireAccountsAvailable?.([request.index]);

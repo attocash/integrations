@@ -4,6 +4,7 @@ import { AttoApplication } from '../application/app.js';
 import { amountRaw } from '../domain/amount.js';
 import { AttoError } from '../domain/errors.js';
 import { formatSpendingPolicy as formatPolicy } from '../spending/authority.js';
+import { formatRecipientAllowlist } from '../spending/destination.js';
 import { defaultCliDirectory, dedicatedMcpDirectory, resolveWalletProfile } from '../storage/profiles.js';
 import type { AccountPool, SpendingPolicy, WalletIdentity, WalletSettings } from '../wallet/types.js';
 import { hiddenPrompt, requireTerminal, showRecovery, terminalPrompt } from './terminal.js';
@@ -42,6 +43,8 @@ function showProposal(review: Awaited<ReturnType<AttoApplication['reviewLimitsPr
     `Requested limits: ${formatPolicy(proposal.policy)}`,
     `Current pool: indexes ${review.pool.indexes.join(', ')}; consolidation ${review.pool.consolidate ? 'enabled' : 'disabled'}`,
     `Requested pool: indexes ${(proposal.pool ?? review.pool).indexes.join(', ')}; consolidation ${(proposal.pool ?? review.pool).consolidate ? 'enabled' : 'disabled'}`,
+    `Current ATTO recipients: ${formatRecipientAllowlist(review.recipientAllowlist)}`,
+    `Requested ATTO recipients: ${formatRecipientAllowlist(proposal.recipientAllowlist === undefined ? review.recipientAllowlist : proposal.recipientAllowlist)}`,
     `Current message-signing indexes: ${review.messageSigningIndexes.join(', ') || 'none'}`,
     `Requested message-signing indexes: ${(proposal.messageSigningIndexes ?? []).join(', ') || 'none'}`,
     '',
@@ -203,12 +206,13 @@ export async function setupMarketplaceWallet({
     // Reading limits_get reconciles payments. Reuse onboarding only inspects
     // saved authority, leaving existing payment journals untouched.
     const usage = reuseExisting ? application.authoritySnapshot()
-      : await application.call('limits_get') as { policy: SpendingPolicy; pool: AccountPool; access: 'read-only' | 'spend'; messageSigningIndexes: number[] };
+      : await application.call('limits_get') as { policy: SpendingPolicy; pool: AccountPool; access: 'read-only' | 'spend'; messageSigningIndexes: number[]; recipientAllowlist: string[] | null };
     if (reuseExisting) {
       process.stderr.write([
         `Current MCP access: ${usage.access}`,
         `Current limits: ${formatPolicy(usage.policy)}`,
         `Current message-signing indexes: ${usage.messageSigningIndexes.join(', ') || 'none'}`,
+        `Current ATTO recipients: ${formatRecipientAllowlist(usage.recipientAllowlist)}`,
         '',
       ].join('\n'));
     }
@@ -224,7 +228,7 @@ export async function setupMarketplaceWallet({
       expectedUsage: usage,
       expectedSettings: status.settings,
       expectedIdentity: status.identity,
-      requested: { policy, access: 'spend', pool, messageSigningIndexes },
+      requested: { policy, access: 'spend', pool, messageSigningIndexes, recipientAllowlist: usage.recipientAllowlist },
     }) : (await application.call('limits_propose', {
       policy, access: 'spend', pool, messageSigningIndexes,
     }) as { proposal: { id: string } }).proposal;

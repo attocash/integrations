@@ -101,6 +101,9 @@ test('shared validation rejects numeric amounts, secrets, invalid indexes, and a
   assert.throws(() => parseOperation('message_sign', { index: 0, messageHex: 'f' }), { code: 'INVALID_INPUT' });
   assert.throws(() => parseOperation('message_sign', { index: 0, message: 'é'.repeat(32_769) }), { code: 'INVALID_INPUT' });
   assert.throws(() => parseOperation('limits_propose', { policy: { perRequest: null, rolling: [] }, messageSigningIndexes: [1, 1] }), { code: 'INVALID_INPUT' });
+  assert.throws(() => parseOperation('limits_propose', { policy: { perRequest: null, rolling: [] }, recipientAllowlist: ['atto_test'] }), { code: 'INVALID_INPUT' });
+  assert.deepEqual(parseOperation('limits_propose', { policy: { perRequest: null, rolling: [] }, recipientAllowlist: null }).recipientAllowlist, null);
+  assert.deepEqual(parseOperation('limits_propose', { policy: { perRequest: null, rolling: [] }, recipientAllowlist: [] }).recipientAllowlist, []);
   assert.throws(() => parseOperation('limits_propose', { policy: { perRequest: null, rolling: [] }, messageSigningIndexes: [2147483648] }), { code: 'INVALID_INPUT' });
   assert.throws(() => parseOperation('account_get', { address: 'atto_test', index: 0 }), { code: 'INVALID_INPUT' });
   assert.throws(() => parseOperation('wallet_configure', { nodeUrl: 'https://name:password@example.com' }), { code: 'INVALID_INPUT' });

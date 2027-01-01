@@ -3,6 +3,7 @@ import { amountRaw } from '../domain/amount.js';
 import { AttoError } from '../domain/errors.js';
 import type { StateStore } from '../storage/state.js';
 import type { AccountPool, SpendingPolicy } from '../wallet/types.js';
+import { validateRecipientAllowlist, type RecipientAllowlist } from './destination.js';
 
 export const DAY_MS = 86_400_000;
 const POLICY_KEY = 'spending.policy';
@@ -11,6 +12,7 @@ const ACCESS_KEY = 'spending.mcpAccess';
 const PROPOSAL_KEY = 'spending.proposal';
 const POOL_KEY = 'spending.pool';
 const MESSAGE_SIGNING_INDEXES_KEY = 'signing.messageIndexes';
+const RECIPIENT_ALLOWLIST_KEY = 'spending.recipientAllowlist';
 
 export type McpAccess = 'read-only' | 'spend';
 
@@ -31,6 +33,7 @@ export interface LimitsProposal extends ProposalWallet {
   decidedAt?: number;
   pool?: AccountPool;
   messageSigningIndexes?: number[];
+  recipientAllowlist?: RecipientAllowlist;
 }
 
 export function formatSpendingPolicy(policy: SpendingPolicy): string {
@@ -121,6 +124,20 @@ export class SpendingAuthority {
     return indexes;
   }
 
+  recipientAllowlist(): RecipientAllowlist {
+    const saved = this.store.get<unknown>(RECIPIENT_ALLOWLIST_KEY);
+    return saved === undefined ? null : validateRecipientAllowlist(saved, 'INVALID_STATE');
+  }
+
+  assertRecipientAllowed(destination: string): void {
+    const recipients = this.recipientAllowlist();
+    if (recipients !== null && !recipients.includes(destination)) {
+      throw new AttoError('RECIPIENT_NOT_APPROVED', recipients.length
+        ? 'The payment destination is outside the approved ATTO recipient list.'
+        : 'Outgoing ATTO payments are paused until the wallet owner approves at least one recipient.');
+    }
+  }
+
   revision(): number {
     const revision = this.store.get<number>(REVISION_KEY) ?? 0;
     if (!Number.isSafeInteger(revision) || revision < 0 || revision === Number.MAX_SAFE_INTEGER) {
@@ -135,14 +152,17 @@ export class SpendingAuthority {
     wallet: ProposalWallet,
     pool = this.pool(),
     messageSigningIndexes = this.messageSigningIndexes(),
+    recipientAllowlist = this.recipientAllowlist(),
   ): LimitsProposal {
     validateSpendingPolicy(policy);
     validateAccountPool(pool);
     validateMessageSigningIndexes(messageSigningIndexes);
+    const recipients = validateRecipientAllowlist(recipientAllowlist);
     if (access !== 'read-only' && access !== 'spend') throw new AttoError('INVALID_POLICY', 'Choose read-only or spend access for MCP.');
     const createdAt = Date.now();
     const proposal: LimitsProposal = {
       ...wallet, id: randomUUID(), policy, access, pool, messageSigningIndexes: [...messageSigningIndexes],
+      recipientAllowlist: recipients === null ? null : [...recipients],
       createdAt, expiresAt: createdAt + DAY_MS, baseRevision: this.revision(), status: 'pending',
     };
     // One immutable proposal is current per profile. A new request gets a new
@@ -167,6 +187,7 @@ export class SpendingAuthority {
       if (proposal.pool !== undefined) validateAccountPool(proposal.pool);
       const messageSigningIndexes = proposal.messageSigningIndexes ?? [];
       validateMessageSigningIndexes(messageSigningIndexes);
+      if (proposal.recipientAllowlist !== undefined) validateRecipientAllowlist(proposal.recipientAllowlist, 'INVALID_STATE');
       return { ...proposal, messageSigningIndexes };
     } catch {
       throw new AttoError('INVALID_STATE', 'The saved limit proposal is invalid.');
@@ -195,6 +216,7 @@ export class SpendingAuthority {
       this.store.set(ACCESS_KEY, proposal.access);
       if (proposal.pool !== undefined) this.store.set(POOL_KEY, proposal.pool);
       this.store.set(MESSAGE_SIGNING_INDEXES_KEY, proposal.messageSigningIndexes ?? []);
+      if (proposal.recipientAllowlist !== undefined) this.store.set(RECIPIENT_ALLOWLIST_KEY, proposal.recipientAllowlist);
       this.store.set(PROPOSAL_KEY, { ...proposal, status: 'approved', decidedAt: Date.now() });
     });
   }

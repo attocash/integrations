@@ -195,21 +195,22 @@ export class AttoApplication {
     if (this.mcp) throw new AttoError('LOCAL_APPROVAL_REQUIRED', 'Limit changes require approval in a local terminal.');
   }
 
-  authoritySnapshot(): { policy: SpendingPolicy; pool: AccountPool; access: McpAccess; messageSigningIndexes: number[] } {
+  authoritySnapshot(): { policy: SpendingPolicy; pool: AccountPool; access: McpAccess; messageSigningIndexes: number[]; recipientAllowlist: string[] | null } {
     this.requireReady();
     return {
       policy: this.ledger.policy(),
       pool: this.ledger.pool(),
       access: this.ledger.mcpAccess(),
       messageSigningIndexes: this.ledger.messageSigningIndexes(),
+      recipientAllowlist: this.ledger.recipientAllowlist(),
     };
   }
 
   async proposeLimitsIfUnchanged(options: {
-    expectedUsage: { policy: SpendingPolicy; pool: AccountPool; access: McpAccess; messageSigningIndexes: number[] };
+    expectedUsage: { policy: SpendingPolicy; pool: AccountPool; access: McpAccess; messageSigningIndexes: number[]; recipientAllowlist: string[] | null };
     expectedSettings: WalletSettings;
     expectedIdentity: WalletIdentity | null;
-    requested: { policy: SpendingPolicy; access: McpAccess; pool: AccountPool; messageSigningIndexes: number[] };
+    requested: { policy: SpendingPolicy; access: McpAccess; pool: AccountPool; messageSigningIndexes: number[]; recipientAllowlist: string[] | null };
   }) {
     this.requireSession();
     if (this.mcp) throw new AttoError('LOCAL_APPROVAL_REQUIRED', 'Limit changes require approval in a local terminal.');
@@ -225,7 +226,7 @@ export class AttoApplication {
       if (isDeepStrictEqual(options.expectedUsage, options.requested)) return null;
       return this.ledger.proposePolicy(
         options.requested.policy, options.requested.access, this.proposalWallet(),
-        options.requested.pool, options.requested.messageSigningIndexes,
+        options.requested.pool, options.requested.messageSigningIndexes, options.requested.recipientAllowlist,
       );
     });
   }
@@ -236,7 +237,8 @@ export class AttoApplication {
       proposal: this.ledger.reviewProposal(id, this.proposalWallet()), directory: this.store.directory,
       identity: this.identity() ?? null, network: this.settings().network,
       policy: this.ledger.policy(), mcpAccess: this.ledger.mcpAccess(), pool: this.ledger.pool(),
-      messageSigningIndexes: this.ledger.messageSigningIndexes(), receiveIndexes: receiveIndexes(this.store),
+      messageSigningIndexes: this.ledger.messageSigningIndexes(), recipientAllowlist: this.ledger.recipientAllowlist(),
+      receiveIndexes: receiveIndexes(this.store),
     }));
   }
 
@@ -435,9 +437,9 @@ export class AttoApplication {
       }
       case 'limits_propose': return this.store.withWalletLock(async () => {
         const current = { access: this.ledger.mcpAccess(), policy: this.ledger.policy(), pool: this.ledger.pool(),
-          messageSigningIndexes: this.ledger.messageSigningIndexes() };
+          messageSigningIndexes: this.ledger.messageSigningIndexes(), recipientAllowlist: this.ledger.recipientAllowlist() };
         const proposal = this.ledger.proposePolicy(args.policy as SpendingPolicy, args.access as McpAccess, this.proposalWallet(), args.pool as AccountPool | undefined,
-          args.messageSigningIndexes as number[] | undefined);
+          args.messageSigningIndexes as number[] | undefined, args.recipientAllowlist as string[] | null | undefined);
         return { proposal, approval: approvalInstructions(proposal, current) };
       });
       case 'metrics_get': return this.market.metrics();

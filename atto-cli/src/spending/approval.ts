@@ -5,7 +5,7 @@ import type { AccountPool, SpendingPolicy } from '../wallet/types.js';
 
 /** Public guidance only; approval remains a separate human terminal operation. */
 export function approvalInstructions(proposal: LimitsProposal,
-  current: { access: McpAccess; policy: SpendingPolicy; pool: AccountPool; messageSigningIndexes: number[] }) {
+  current: { access: McpAccess; policy: SpendingPolicy; pool: AccountPool; messageSigningIndexes: number[]; recipientAllowlist: string[] | null }) {
   const shell = currentShell();
   const args = ['--data-dir', proposal.directory, 'limits', 'approve', proposal.id]
     .map(argument => quoteShellArgument(argument, shell)).join(' ');
@@ -19,6 +19,8 @@ export function approvalInstructions(proposal: LimitsProposal,
       ...(!isDeepStrictEqual(current.pool, pool) ? { pool: { from: current.pool, to: pool } } : {}),
       ...(!isDeepStrictEqual(current.messageSigningIndexes, proposal.messageSigningIndexes ?? [])
         ? { messageSigningIndexes: { from: current.messageSigningIndexes, to: proposal.messageSigningIndexes ?? [] } } : {}),
+      ...(proposal.recipientAllowlist !== undefined && !isDeepStrictEqual(current.recipientAllowlist, proposal.recipientAllowlist)
+        ? { recipientAllowlist: { from: current.recipientAllowlist, to: proposal.recipientAllowlist } } : {}),
     },
     shell,
     commands: {

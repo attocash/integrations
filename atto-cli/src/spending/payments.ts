@@ -91,6 +91,8 @@ export class Payments {
       throw new AttoError('POOL_APPROVAL_REQUIRED', 'The payment uses an account outside the approved pool. Review the pool in a local terminal.');
     }
     if (record.plan?.steps.length && !pool.consolidate) throw new AttoError('CONSOLIDATION_REQUIRED', 'Approve consolidation before continuing this payment.');
+    // Confirmed payments stay recoverable. Unpublished sends recheck the current locally approved list.
+    if (record.status !== 'published') this.ledger.assertRecipientAllowed(record.destination);
   }
 
   async send(request: SendRequest): Promise<unknown> {
@@ -100,6 +102,7 @@ export class Payments {
     const existing = this.ledger.get(request.requestId);
     if (existing?.external || existing?.relay) throw new AttoError('REQUEST_CONFLICT', 'This request ID belongs to a different saved payment and cannot authorize a new send.');
     if (existing) return this.resume(existing, request);
+    this.ledger.assertRecipientAllowed(binding.address);
     await this.reconcile();
     let quote: Quote | undefined;
     if (request.unit === 'USD') {
@@ -212,6 +215,7 @@ export class Payments {
     if (record.external || record.relay) throw new AttoError('REQUEST_CONFLICT', 'This request ID belongs to a different saved payment and cannot authorize a new send.');
     this.checkRequest(record, request);
     if (record.status === 'published') return record.result;
+    this.ledger.assertRecipientAllowed(record.destination);
     if (record.status === 'failed') throw new AttoError('REQUEST_FAILED', 'This payment failed. Inspect its journal before creating a new payment request.');
     return this.store.withAccountLocks(this.indexes(record), async () => {
       await this.reconcileRecord(this.ledger.get(record.id)!);

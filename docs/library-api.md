@@ -26,7 +26,8 @@ uses that automatic selection only with `--pool`.
 Adapters requiring the MCP permission policy pass `access: 'mcp'`; that session
 rechecks the profile's approved access before wallet mutations. Automatic
 receiving follows that access mode too. Generic `limits_propose` only creates a
-proposal in either mode.
+proposal in either mode. Recipient allowlists, when approved, are enforced on
+every ATTO send in that profile.
 
 The entry point also exports `operations`, `errorResult`, and `runDoctor`, plus
 the `Operation`, `ApplicationOptions`, `ApplicationSession`, `DoctorOptions`,

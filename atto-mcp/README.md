@@ -197,6 +197,8 @@ no active limits.** It returns `approval.changes` and commands bound to your
 exact profile and proposal ID. Run the returned command yourself in your own
 local terminal, review the wallet, network, access, limits, and source accounts,
 and confirm there. The assistant must not run approval commands for you.
+The same review can approve an ATTO recipient allowlist. MCP may propose the
+list, but only that local approval activates it.
 
 For the default dedicated wallet, the command has this form:
 
@@ -217,6 +219,7 @@ one. `limits_get` shows the active settings and proposal status.
 | Source pool | Which saved account indexes MCP may spend from; default `[0]` |
 | Consolidation | Whether automatic source selection may combine funds from pool accounts; disabled by default |
 | Message-signing indexes | Separate grants for exact-byte message signatures; empty by default |
+| ATTO recipients | Optional locally approved allowlist of payment destinations; any address until a list is approved; `[]` pauses outgoing payments |
 
 Omitting `send.index` selects from the approved pool. An explicit index must
 belong to that pool and hold the whole payment; it never consolidates. Allowance

@@ -52,6 +52,8 @@ test('MCP discovers every shared operation and keeps recovery operations termina
   assert.match(client.getInstructions(), /do not assume a globally installed atto-mcp/);
   assert.doesNotMatch(client.getInstructions(), /review it with atto-mcp limits approve/);
   assert.match(result.tools.find(tool => tool.name === 'limits_propose').description, /profile-specific approval\.commands/);
+  assert.match(result.tools.find(tool => tool.name === 'limits_propose').description, /recipientAllowlist/);
+  assert.match(client.getInstructions(), /recipientAllowlist/);
   assert.equal(result.tools.find(tool => tool.name === 'balances_get').annotations.readOnlyHint, true);
   assert.equal(result.tools.find(tool => tool.name === 'message_sign').annotations.readOnlyHint, false);
   assert.equal(result.tools.find(tool => tool.name === 'message_verify').annotations.readOnlyHint, true);

@@ -1,9 +1,34 @@
+import { z } from 'zod';
 import { AttoError } from '../domain/errors.js';
 import { PersonalLabels, nameKey, personalNameSchema } from '../labels/personal.js';
 import { parseAddress } from '../domain/address.js';
 import type { StateStore } from '../storage/state.js';
 import type { NetworkName } from '../wallet/types.js';
 import type { SpendLedger } from './ledger.js';
+
+export type RecipientAllowlist = string[] | null;
+
+const recipientAddress = z.string().max(128).refine(value => {
+  try { return parseAddress(value).value === value; }
+  catch { return false; }
+}, 'Use a canonical, checksummed ATTO address.');
+
+export const recipientAllowlistSchema = z.array(recipientAddress).max(100)
+  .refine(addresses => new Set(addresses).size === addresses.length, 'Recipient addresses must be unique.')
+  .nullable();
+
+export function validateRecipientAllowlist(value: unknown, code: 'INVALID_POLICY' | 'INVALID_STATE' = 'INVALID_POLICY'): RecipientAllowlist {
+  const parsed = recipientAllowlistSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new AttoError(code, 'Use up to 100 unique canonical ATTO recipient addresses, an empty list to pause outgoing payments, or null for any address.');
+  }
+  return parsed.data;
+}
+
+export function formatRecipientAllowlist(recipients: RecipientAllowlist): string {
+  if (recipients === null) return 'any ATTO address';
+  return recipients.length ? recipients.join(', ') : 'none (outgoing ATTO payments paused)';
+}
 
 export interface DestinationBinding { address: string; network: NetworkName; label?: string }
 export function validateDestinationBinding(binding: DestinationBinding): void {

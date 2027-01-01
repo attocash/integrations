@@ -60,7 +60,8 @@ export function readDoctorProfile(directory: string): DoctorProfile {
     }
     if (identity && addresses.find(address => address.index === 0)?.address !== identity.address) throw new Error('Wallet identity mismatch');
     const access = z.enum(['read-only', 'spend']).parse(get('spending.mcpAccess') ?? 'read-only');
-    const proposed = parseOperation('limits_propose', { policy: get('spending.policy') ?? { perRequest: null, rolling: [] }, access, pool: get('spending.pool') ?? { indexes: [0], consolidate: false } });
+    const proposed = parseOperation('limits_propose', { policy: get('spending.policy') ?? { perRequest: null, rolling: [] }, access, pool: get('spending.pool') ?? { indexes: [0], consolidate: false },
+      recipientAllowlist: get('spending.recipientAllowlist') ?? null });
     const terms = get('market.terms') as { version?: unknown } | undefined;
     return { settings, settingsSource: 'profile', identity, addresses, access, permissions,
       poolIndexes: (proposed.pool as { indexes: number[] }).indexes, pendingPayments: state.pendingSendCount(),

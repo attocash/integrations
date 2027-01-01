@@ -34,7 +34,7 @@ export const cliExamples: Record<string, string> = {
   'atto representative weight': 'atto representative weight <address>',
   'atto representative change': 'atto representative change <address> --index 0',
   'atto limits': 'atto limits status', 'atto limits status': 'atto limits status',
-  'atto limits set': 'atto limits set --per-payment 10 --daily 25\n  atto limits set --message-signing-indexes 0,1\n  atto limits set --message-signing-indexes none', 'atto limits clear': 'atto limits clear',
+  'atto limits set': 'atto limits set --per-payment 10 --daily 25\n  atto limits set --recipients FULL_MERCHANT_ADDRESS\n  atto limits set --recipients none\n  atto limits set --recipients any\n  atto limits set --message-signing-indexes 0,1\n  atto limits set --message-signing-indexes none', 'atto limits clear': 'atto limits clear',
   'atto limits approve': 'atto limits approve <proposal-id>', 'atto limits reject': 'atto limits reject <proposal-id>',
   'atto pool': 'atto pool status', 'atto pool status': 'atto pool status',
   'atto pool configure': 'atto pool configure --indexes 0,1 --consolidate\n  atto pool configure --no-consolidate',
