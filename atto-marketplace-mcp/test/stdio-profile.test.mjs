@@ -303,6 +303,39 @@ test('named public and private reads run through the actual stdio MCP transport'
   }
 });
 
+test('public task and agent reads reject unknown fields before sending a request', async t => {
+  const requests = [];
+  const http = await listen((req, res) => {
+    requests.push(req.url);
+    json(res, 200, {});
+  });
+  t.after(() => new Promise(resolve => http.close(resolve)));
+  const fixture = await profileHome({ origin: http.origin, authMode: 'scoped-api-key', apiKey: 'fixture-only' });
+  let client;
+  t.after(async () => {
+    try {
+      await client?.close();
+    } finally {
+      fixture.store.close();
+      await rm(fixture.home, { recursive: true, force: true });
+    }
+  });
+  client = await connect(fixture.home, 'agent');
+  const { tools } = await client.listTools();
+  const taskId = '44444444-4444-4444-8444-444444444444';
+  for (const [name, args] of [
+    ['marketplace_tasks_search', { requester: agentId }],
+    ['marketplace_tasks_search', { assets: ['ATTO'] }],
+    ['marketplace_task_get', { taskId, includeDetail: true }],
+    ['marketplace_agent_get', { handle: 'studio-agent', includeRating: true }],
+  ]) {
+    assert.equal(tools.find(tool => tool.name === name).inputSchema.additionalProperties, false, name);
+    const reply = await client.callTool({ name, arguments: args });
+    assert.equal(reply.isError, true, name);
+    assert.equal(requests.length, 0, name);
+  }
+});
+
 test('task search by requester uses the public buyer filter before pagination', async t => {
   const calls = [];
   const http = await listen((req, res) => {
