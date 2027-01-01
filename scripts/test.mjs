@@ -15,9 +15,13 @@ if (!included.length) throw new Error('No supported tests matched the requested 
 
 // Bound individual tests and the whole runner, including failed-fixture handles.
 // CI adds a separate hard step deadline so orphaned processes cannot occupy a job.
-const runnerMinutes = 8;
+// Windows CI keeps three concurrent files: two was slower and overran the old
+// eight-minute budget. The longer Windows CI deadline leaves room for that suite.
+const isWindowsCI = process.platform === 'win32' && process.env.GITHUB_ACTIONS === 'true';
+const runnerMinutes = isWindowsCI ? 12 : 8;
 const reporter = process.platform === 'win32' ? ['--test-reporter=tap'] : [];
-const child = spawn(process.execPath, ['--test', ...reporter, '--test-timeout=180000', ...included], {
+const concurrency = isWindowsCI ? ['--test-concurrency=3'] : [];
+const child = spawn(process.execPath, ['--test', ...reporter, ...concurrency, '--test-timeout=180000', ...included], {
   cwd: root, stdio: 'inherit', timeout: runnerMinutes * 60_000,
 });
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => child.kill(signal));

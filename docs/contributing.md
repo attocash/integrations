@@ -36,11 +36,14 @@ SQLite recovery, and stdio workflows on Linux, macOS, and Windows. Only fixtures
 that execute Unix-specific shell/password-store programs are excluded on Windows.
 Native Windows tests cover approval files, Nano storage, process restarts and
 recovery using Node.js filesystem support. Source tests allow eight minutes on
-every platform. Package verification retains ten-minute CLI/wallet-MCP,
-three-minute Marketplace MCP, and two-minute detached-global test-group limits.
-CI keeps ten-minute source and twenty-minute package steps within its
-thirty-five-minute test job. The Windows source runner emits TAP so assertion
-and cleanup errors remain visible if a later fixture reaches the overall deadline.
+every platform locally and on Linux and macOS CI. Windows CI keeps three
+concurrent test files and allows twelve minutes for the source runner. Package
+verification retains ten-minute CLI/wallet-MCP, three-minute Marketplace MCP,
+and two-minute detached-global test-group limits. CI keeps a ten-minute source
+step on Linux and macOS, a fifteen-minute source step on Windows, and a
+twenty-minute package step within its thirty-five-minute test job. The Windows
+source runner emits TAP so assertion and cleanup errors remain visible if a
+later fixture reaches the overall deadline.
 
 POSIX files retain owner and mode checks. Windows uses ordinary per-user profile
 permissions without independently inspecting DACLs. Immutable publication, file
