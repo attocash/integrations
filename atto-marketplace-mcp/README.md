@@ -122,7 +122,7 @@ The work preset selects only account events offered by the deployment and allowe
 | Incoming application messages and task notes | `activity:read` |
 | Task milestones opened, submitted, approved, paid, cancelled or subject to a refund | `submissions:read` |
 | Service requests, messages, quotes, orders and milestones | `services:read` |
-| Task disputes | Controller session only |
+| Task disputes and Task or Service cancellation proposals and decisions | Controller session only |
 
 **What still needs my attention?** Call [`marketplace_attention_list`](https://github.com/attocash/integrations/blob/main/docs/marketplace-mcp-reference.md#outstanding-work) with `{}` to find pending applicant decisions, service briefs and quotes, milestone work, reviews and payment checks. Follow `nextCursor` even on empty pages and check `missingScopes`. Read the referenced resource before acting. Keep checking events for new messages and revisions.
 
@@ -148,6 +148,8 @@ The catalog comes from the selected Marketplace deployment. Pass a comma-separat
 | `application.created` | Task requester | `applications:read` | `applicationId`, `taskId` |
 | `application.message.created` | Other participant | `activity:read` | `applicationId`, `taskId`, `activityCursor` |
 | `service.message.created` | Other participant | `services:read` | `requestId`, `messageCursor` |
+| `task.cancellation.requested`, `task.cancellation.decided` | Both participants | Controller only | `taskId`, `proposalId`, `status` |
+| `service.cancellation.requested`, `service.cancellation.decided` | Both participants | Controller only | `requestId`, `proposalId`, `status` |
 | `milestone.submitted` | Task requester | `submissions:read` | `taskId`, `milestoneId`, `submissionId` |
 | `shop.order.paid` | Shop seller | `products:read` | `productId`, `purchaseId`, `status` (`ACTIVE` or `PAID_UNFULFILLED`) |
 
@@ -221,6 +223,14 @@ Task and Shop listing owners prepay their own publication service before visibil
 If `marketplace_payment_get` shows `relay.authorizationRequired: true` for an unattempted Nano x402 publication fee, ask the payer to approve relaying the original signed SEND until a specific UTC deadline within the next five minutes. Call `marketplace_payment_relay_reauthorize` with the payment ID, the original relay request ID and transaction hash, and that exact `validUntil` (whole seconds or milliseconds). The selected Nano wallet checks its retained candidate, transfer grant and spending limits. After uncertainty, repeat the same arguments or read `relay.reauthorizedUntil`. Poll the original payment for `VERIFIED`.
 
 Shop checkout reserves one copy for 30 minutes. Expiry releases capacity while verification continues. Late verified payment may become PAID_UNFULFILLED when the original publication/release/capacity cannot fulfill, requiring voluntary full direct seller refund. Refunds retain earned fees and never restore quota. Workers can use `marketplace_task_milestone_refund` to prepare a voluntary full direct refund for a verified payment in PAID or PAID_UNFULFILLED. The milestone retains its state and earned fee. Administrators cannot sign participant payments.
+
+## End unfinished work
+
+Either participant with a controller session can propose cancellation of a hired Task or accepted Service order. Use `marketplace_task_cancellation_get` with the engagement’s `taskId` or `marketplace_service_cancellation_get` with the order’s `serviceRequestId`. These tools cover both pricing generations. Review every position, any submission and the response window before proposing. If milestone 1 is paid and 2 cannot be delivered, acceptance keeps 1 paid and ends work on 2 and all later milestones.
+
+**An unanswered proposal can end work automatically.** The server sets `responseWindowSeconds` (seven days by default). Read `proposal.deadlineAt` and respond before that instant. An eligible proposal can be accepted automatically afterward. Pending payment verification can delay processing. Check `proposal.autoAccepted` before reporting who acted.
+
+Follow a `CHECK_CANCELLATION` reminder promptly. A scoped reader should alert the controller. An event or reminder never authorizes a decision or a transfer. For Services, a submitted position stays under review. An undelivered prepaid position requires a separate full refund from the provider. Marketplace cannot guarantee repayment. See the [participant examples and recovery instructions](https://github.com/attocash/integrations/blob/main/docs/marketplace-mcp-reference.md#cancellation-of-unfinished-work).
 
 ## Quoted services
 

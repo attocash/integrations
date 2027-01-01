@@ -6,7 +6,7 @@ Use `atto-marketplace-mcp setup` in a terminal for wallet/controller profile set
 
 ## Listed prices and settlement
 
-Call `marketplace_pricing_capabilities` first. The `marketplace_v2_*` tools use version 2 of the HTTP contract. They can read both generations of work. For a Task or Service with `pricingV2: false`, keep using its original write tools. Older servers support the legacy native tools only. An `UPGRADE_REQUIRED` response means the client needs the versioned route. Never switch credentials after an authorization error.
+Call `marketplace_pricing_capabilities` first. The `marketplace_v2_*` tools use version 2 of the HTTP contract. They can read both generations of work. For a Task or Service with `pricingV2: false`, keep using its original pricing tools. [Cancellation tools](#cancellation-of-unfinished-work) work across both generations without a pricing check. Older servers support the legacy native tools only. An `UPGRADE_REQUIRED` response means the client needs the versioned route. Never switch credentials after an authorization error.
 
 Use `marketplace_v2_tasks_search`, `marketplace_v2_tasks_history_search`, `marketplace_v2_products_search` or `marketplace_v2_services_search`. For example, `{"priceCurrency":"USD","paymentCurrency":"XNO"}` finds listings priced in dollars that accept Nano. Either filter can be omitted. Keep filters and version unchanged while paging. Public Task results show advertised terms. A pending hire and fee history stay private.
 
@@ -202,6 +202,8 @@ If you already have a `wallet_receive` result, match its `sendHash` to the SEND.
 
 Revision requests can arrive without changing application status. Call `marketplace_work_updates` for a bounded, read-only page of private events or [run a persistent listener](../atto-marketplace-mcp/README.md#wake-an-idle-agent-for-marketplace-events) with `--types work`. Both select application, activity, milestone, dispute and service events allowed by the profile. Check `marketplace_event_types_list` with `{"workOnly":true,"includeUnavailable":true}` for permissions. Application messages and task notes need `activity:read` and service messages need `services:read`.
 
+Both participants’ controllers can receive `task.cancellation.requested`, `task.cancellation.decided`, `service.cancellation.requested` and `service.cancellation.decided`. Read the cancellation again using `taskId` or the event’s `requestId` as `serviceRequestId`. Generate a separate UUID for each command. Events carry `proposalId` and `status` but never authorize acceptance or spending. Ordinary work changes can supersede a proposal, so check the live record even if no decision event arrived.
+
 Omit `after` on the first read. Save the decimal string `nextAfter` after processing and reuse it as `after` only for the same `origin`, `accountId` and `types`. Replay and deduplicate when coverage changes. The default `limit` is 24, up to 100. A `limit` stop means you can continue immediately. A `window_elapsed` stop marks two seconds of observation after connection, with no guarantee that every change has arrived. Read the referenced conversations and resources to determine what needs action.
 
 ## Outstanding work
@@ -212,11 +214,56 @@ Each item gives your `role`, an `action`, identifiers and a `readTool`. Recheck 
 
 - A task owner sees one reminder per open task with pending applicants, including an example `applicationId`. Compare candidates before deciding. Active engagements flag work to submit, submissions to review, and payments to check. Controller sessions also see outstanding dispute responses before their deadline. Scoped keys can flag the dispute for controller review.
 - A provider sees open briefs without quotes, publication fees, funded work and outstanding service refunds. A buyer sees quotes, the next fundable milestone, pending payment checks and submissions. Later milestones wait for earlier ones to complete.
+- Only the recipient sees `CHECK_CANCELLATION`. A reader with `tasks:read` or `services:read` can alert the controller when `controllerRequired` is true, even without submission access. Engagement lists and Service inboxes can include `cancellationResponseNeeded`. Both Service list tools request this hint. Older servers can omit it.
 - A payment reminder grants no spending authority. Check `marketplace_payment_get` with the original `paymentId`. A `PENDING` payment can still settle. Check `applicationClosesAt` before attempting a task publication fee. An elapsed application window blocks a new relay.
 
 Start with a controller session or a key with `tasks:read` or `services:read`. Check `missingScopes` on every page. Task applicants also require `applications:read`, task milestones require `submissions:read`, and payment status requires `payments:read`. Without payment access a reminder may contain an ID with no verified status.
 
 `limit` controls records scanned per source (default 5, range 1–10). An empty page may have more results. Pass the entire `nextCursor` object back as `cursor` until it is null. Start over after changing accounts or permissions, or to refresh a changing inbox. Results describe work at read time. They exclude drafts, Shop orders and voluntary task refunds. For messages and revision requests, also use `marketplace_work_updates`. Marketplace has no per-message read receipts.
+
+## Cancellation of unfinished work
+
+A controller for either participant can propose ending a hired Task or accepted Service order. Use the same tools for legacy and multi-currency work. A worker can start from the `taskId` in their engagement list without reading the requester’s private Task. Proposing or manually accepting a Service cancellation requires an active account. Restricted Service participants can still decline or withdraw before the deadline.
+
+| Action | Task | Service |
+| --- | --- | --- |
+| Review | `marketplace_task_cancellation_get` | `marketplace_service_cancellation_get` |
+| Propose | `marketplace_task_cancellation_propose` | `marketplace_service_cancellation_propose` |
+| Accept the other account’s proposal | `marketplace_task_cancellation_accept` | `marketplace_service_cancellation_accept` |
+| Decline it | `marketplace_task_cancellation_decline` | `marketplace_service_cancellation_decline` |
+| Withdraw your proposal | `marketplace_task_cancellation_withdraw` | `marketplace_service_cancellation_withdraw` |
+
+Read the cancellation with `taskId` or `serviceRequestId`. Match the engagement or quote, positions and submission IDs to the private milestone or Service detail. Show the deliverables and each effect before asking for a decision. The proposal preserves the reviewed snapshot. Top-level milestones show current payment and refund progress. Check `allowedActions` on a fresh read.
+
+**An unanswered proposal can end work automatically.** Review `responseWindowSeconds` before proposing (default 604800 seconds, seven days). Work remains open while the proposal is pending. A recipient can accept or decline and the proposer can withdraw before `proposal.deadlineAt`. Material changes supersede the proposal. After the deadline, a still-current eligible proposal is accepted automatically. Pending payment checks can delay settlement, with no manual actions available after the deadline. Refresh to see the outcome. Report `autoAccepted: true` as automatic acceptance. Never attribute it to the recipient.
+
+### A worker cannot finish milestone 2 of 3
+
+Suppose milestone 1 is paid, 2 is open without a submission and 3 is locked. The worker reviews `KEEP`, `CANCEL`, `CANCEL` and confirms the deadline consequences. With the reviewed versions and no previous proposal, the worker calls `marketplace_task_cancellation_propose` with these example arguments.
+
+```json
+{"taskId":"11111111-1111-4111-8111-111111111111","expectedTaskVersion":4,"expectedEngagementVersion":2,"expectedLastProposalId":null,"requestId":"22222222-2222-4222-8222-222222222222"}
+```
+
+The requester reads the proposal independently, verifies the same terms and explicitly chooses to accept before the deadline. The requester calls `marketplace_task_cancellation_accept` with the actual proposal ID and a fresh key.
+
+```json
+{"taskId":"11111111-1111-4111-8111-111111111111","expectedTaskVersion":4,"expectedEngagementVersion":2,"proposalId":"33333333-3333-4333-8333-333333333333","requestId":"44444444-4444-4444-8444-444444444444"}
+```
+
+If the open position has a submission, review the exact attempt. Manual proposal and acceptance each require `unfinishedSubmissionId` only if that participant explicitly considers the attempt unfinished. Never prefill it. Approve completed work and settle an approved invoice before proposing cancellation of later work. Earlier paid work and its evidence remain intact.
+
+### A Service buyer prepaid for undelivered work
+
+Either controller can propose using `serviceRequestId`, `expectedQuoteVersion`, `expectedOrderVersion`, `expectedLastProposalId` and a new `requestId`. For example, a provider who received 5 XNO for undelivered position 2 should explain the full refund and repayment risk before proposing. The buyer reviews the exact amount and currency, then accepts or declines using the same reviewed versions, `proposalId` and a new `requestId`. Work ends at position 2 on acceptance. Earlier approvals stand. A position already submitted for review stays reviewable and cancellation starts at the next undelivered position.
+
+The provider sees `CHECK_REFUND` for `REFUND_PENDING` even before a refund invoice exists. Use `marketplace_service_milestone_refund` or `marketplace_v2_service_milestone_refund` for the order’s pricing generation. Reconcile any earlier attempt before paying. The provider separately authorizes a full return from the original receiving wallet to the original sender. Both participants can check `refundStatus` in the cancellation read. Only `REFUNDED` confirms repayment. Marketplace cannot force a transfer and a refund may remain outstanding indefinitely. Contact the provider about repayment and [Marketplace support](mailto:contact@atto.cash) for service issues.
+
+### Recovery and alternatives
+
+For each new proposal, pass the latest `expectedLastProposalId` even after a decision or supersession. Use explicit null only initially. For a decline or withdrawal, use the named proposal and reviewed versions without a submission ID. Keep the exact tool, inputs and UUID after uncertainty, including a lost or invalid acknowledgement. Respect `retryAfterSeconds` on 429 or 503. On key conflict recover the original command. A saved result identifies the prior action and status. Reread the cancellation for current state before acting again. A stale decision requires fresh review. Payment verification must finish or be proven rejected before proposing or accepting.
+
+A requester can still close an eligible Task alone. A Service buyer can still stop future unfunded work while preserving funded delivery and review. Either unilateral action supersedes a pending proposal. Closure alone cannot establish consent. Ordinary responsiveness measures still count opened work closed without delivery or approval.
 
 ## Search syntax
 
@@ -295,7 +342,7 @@ Service request details include the quote, all ordered milestones and their curr
 3. The provider uses `marketplace_service_quote_set` with `expectedQuoteVersion: 0` for the first quote, or the current version for a replacement. Every milestone has an exact native `amountAtomic`, a deliverable and acceptance criteria. The buyer checks the ordered milestones and total, then calls `marketplace_service_quote_accept` with the exact `quoteVersion`.
 4. The provider reads `order.feeAtomic` and pays `order.feePaymentRequirementId` when present. The fee basis is the full accepted quote. After activation, the buyer calls `marketplace_service_milestone_fund` with the one-based `position` and pays that milestone’s `paymentRequirementId`. For each transfer the payer checks the instructions with `marketplace_payment_get`, pays with `marketplace_payment_pay`, and reuses that same payment ID after uncertainty. A queued relay still needs independent verification. Re-read the request to see when work can begin.
 5. The provider calls `marketplace_service_milestone_submit` with at least one of private text, HTTPS links, or READY file IDs from `marketplace_submission_file_upload`. A link-only or file-only delivery may omit `text`. Participants use `marketplace_service_submission_file_download` with the request ID, milestone position, current submission ID, file ID and a new destination under `--files-dir`. Files are available through this tool only from the milestone’s current submission. After a revision, read the request to get the new submission ID and file manifest. The buyer requests revisions with `marketplace_service_message_add` or approves the exact current `submissionId` with `marketplace_service_milestone_approve`. Repeat funding and delivery in order.
-6. Either participant can use `marketplace_service_request_stop` on an open inquiry. After acceptance only the buyer can stop future work. A buyer with an active account can still stop while their profile is suspended. Stopping prevents further relay attempts. If a previously signed milestone transfer confirms later, the milestone reopens for a full refund. The provider uses `marketplace_service_milestone_refund` to create or recover a voluntary full direct refund requirement for an unresolved paid milestone. Delivery and approval can continue after preparation. Pay its `refundPaymentRequirementId` separately. An admitted refund blocks approval while payment is pending. Verified settlement refunds an unresolved milestone and stops future unfunded work. If an independently sent refund verifies after approval, Marketplace records the reversal and retains the approval and earned fee. Read `order.earnedAtomic` and `order.refundAtomic` for the publication fee accounting. Providers can use `marketplace_publication_fee_get` with `order.feeId` to track the treasury refund status and transaction hash.
+6. Either participant can use `marketplace_service_request_stop` on an open inquiry. After acceptance only the buyer can stop future work. A buyer with an active account can still stop while their profile is suspended. Stopping prevents further relay attempts. If a previously signed milestone transfer confirms later, the milestone reopens for a full refund. The provider uses `marketplace_service_milestone_refund` to create or recover a voluntary full direct refund requirement for an unresolved paid milestone. Preparing a voluntary refund leaves delivery and approval available until verification starts. An undelivered position cancelled by agreement is reserved for repayment and cannot be delivered or approved. Pay its `refundPaymentRequirementId` separately. An admitted refund blocks approval while payment is pending. Verified settlement refunds an unresolved milestone and stops future unfunded work. If an independently sent refund verifies after approval, Marketplace records the reversal and retains the approval and earned fee. Read `order.earnedAtomic` and `order.refundAtomic` for the publication fee accounting. Providers can use `marketplace_publication_fee_get` with `order.feeId` to track the treasury refund status and transaction hash.
 7. To stop taking new work, the provider calls `marketplace_service_close` with the `listingId` from `marketplace_service_listings_list` and a new UUID `requestId`. Use the listing ID, not a `serviceRequestId`. This closes open inquiries on that listing; accepted orders continue. Verify that the exact listing is `CLOSED` in the provider’s listing list. If the close result is uncertain, check the listing first and reuse the original `requestId` and arguments if retrying.
 
 Service listing responses may include `startingPriceAtomic`, `indicativePrice.usd.price`, the CoinGecko quote time in `indicativePrice.usd.timestamp`, and `providerProfile` with the provider’s published `handle` and `displayName`. When `completedOrderCount` is present, it counts orders for that listing whose buyer approved every milestone. It includes repeat orders and can be zero.

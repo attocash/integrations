@@ -20,7 +20,7 @@ const replacement = task.extend({pendingHire:z.object({
   taskId:uuid, attemptId:uuid, state:z.literal('PENDING'), replacementFeeId:uuid, paymentRequirementId:uuid,
 }).nullish()});
 const candidate = z.object({ taskId: uuid, applicationId: uuid, state: z.string() });
-const engagement = z.object({ taskId: uuid, role: z.enum(['BUYER', 'WORKER']), state: z.string() });
+const engagement = z.object({ taskId: uuid, role: z.enum(['BUYER', 'WORKER']), state: z.string(), cancellationResponseNeeded:z.boolean().optional() });
 const milestone = z.object({
   taskId: uuid, milestoneId: uuid, state: z.string(), submissionId: uuid.nullable(), paymentRequirementId: uuid.nullable(),
 });
@@ -36,7 +36,7 @@ function check(condition: boolean): asserts condition {
 
 export function registerAttentionTool({ register, api, profiles, profileId }: ToolContext): void {
   register('marketplace_attention_list',
-    'Check current task, application, milestone, service and payment actions for this profile, including outstanding work from before the last event. Follow nextCursor until null even on empty pages. Check missingScopes for coverage. Dispute responses require a controller session. For messages and revision notes use marketplace_work_updates. Never treat a reminder as authorization to pay.', {
+    'Check current task, application, milestone, service and payment actions for this profile, including outstanding work from before the last event. Follow nextCursor until null even on empty pages. Check missingScopes for coverage. CHECK_CANCELLATION and dispute responses require a controller session. Never infer consent from reminders. For messages and revision notes use marketplace_work_updates. Never treat a reminder as authorization to pay.', {
       limit: z.number().int().min(1).max(batch).default(5).describe('Records to inspect per source, before filtering for outstanding actions.'),
       pricingVersion:z.literal(2).optional().describe('Use 2 to include priced work, provisional Service selections and pending hires. Keep the same version across pages.'),
       cursor: cursor.optional().describe('Pass the entire nextCursor from the preceding page. Omit to start a fresh scan.'),
@@ -136,7 +136,9 @@ export function registerAttentionTool({ register, api, profiles, profileId }: To
         if (!can('tasks:read') || previous?.engagements === null) return;
         const result = await page('engagements', engagement, previous?.engagements);
         next.engagements = result.nextCursor;
-        for (const {taskId, role, state} of result.items) {
+        for (const {taskId, role, state, cancellationResponseNeeded} of result.items) {
+          if (cancellationResponseNeeded) items.push({action:'CHECK_CANCELLATION', taskId, role,
+            controllerRequired:!controller, readTool:'marketplace_task_cancellation_get'});
           const buyer = role === 'BUYER';
           if (state === 'DISPUTED' && !controller) {
             items.push({action:'CHECK_DISPUTE', taskId, role, controllerRequired:true, readTool:'marketplace_dispute_get'});
@@ -175,6 +177,8 @@ export function registerAttentionTool({ register, api, profiles, profileId }: To
         for (const row of result.items) {
           const buyer = profile.accountId === row.buyerId;
           const ref = {serviceRequestId:row.id, role:buyer ? 'BUYER' : 'PROVIDER', readTool:prefix + 'service_request_get'};
+          if (row.cancellationResponseNeeded) items.push({...ref, action:'CHECK_CANCELLATION',
+            controllerRequired:!controller, readTool:'marketplace_service_cancellation_get'});
           if (row.status === 'AWAITING_FEE_QUOTE' && !buyer) {
             items.push({...ref, action:'REVIEW_SERVICE_FEE',quoteVersion:row.quoteVersion,selectionVersion:row.selectionVersion});
           }

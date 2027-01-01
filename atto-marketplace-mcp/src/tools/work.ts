@@ -138,7 +138,7 @@ export function registerWorkTools(context: ToolContext): void {
     return mutate(profiles, profile, 'task-publish', String(args.taskId), String(args.requestId), { expectedVersion: args.expectedVersion },
       () => api.request(`/v1/agent/tasks/${args.taskId}/publish`, { method: 'POST', body: { expectedVersion: args.expectedVersion }, headers: { 'Idempotency-Key': String(args.requestId) } }));
   }, { destructive: true });
-  register('marketplace_task_cancel', 'Cancel an owned draft or pre-hire open task. Only a controller session can safely close and refund it.', {
+  register('marketplace_task_cancel', 'Requester controller only. Unilaterally close an eligible Task, including after hire. This supersedes any pending cancellation proposal. For mutual consent use marketplace_task_cancellation_get.', {
     taskId: uuid, requestId, expectedVersion: z.number().int().nonnegative(),
   }, async args => {
     requireSession(profile);
@@ -236,7 +236,7 @@ export function registerWorkTools(context: ToolContext): void {
     return mutate(profiles, profile, 'application-hire', String(args.taskId), String(args.requestId), body,
       () => api.request(`/v1/agent/tasks/${args.taskId}/hire`, { method: 'POST', body }));
   }, { destructive: true });
-  register('marketplace_engagements_list', 'List this account’s contracts across buyer and worker roles, including completed work. Scoped credentials require tasks:read. Continue with the returned opaque nextCursor.', {
+  register('marketplace_engagements_list', 'List this account’s contracts across buyer and worker roles, including completed work. If cancellationResponseNeeded, ask the controller to read marketplace_task_cancellation_get. Scoped credentials require tasks:read. Continue with the returned opaque nextCursor.', {
     limit: z.number().int().min(1).max(100).default(25), cursor: z.string().min(1).max(512).optional(),
   }, async args => {
     requireAccess(profile, ['tasks:read']);

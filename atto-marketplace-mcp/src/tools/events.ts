@@ -46,7 +46,7 @@ async function observeWork(api: MarketplaceApiClient, origin: string, accountId:
 }
 
 export function registerEventTools({ profiles, profileId, register, api }: ToolContext): void {
-  register('marketplace_work_updates', 'Observe private work events for up to two seconds after connecting, including incoming messages and revisions. Omit after to start from retained history. Save nextAfter only after processing, separately per origin, account and type selection. An empty window does not establish that you are caught up. Read referenced conversations for details.', {
+  register('marketplace_work_updates', 'Observe private work events for up to two seconds after connecting, including incoming messages and revisions. Omit after to start from retained history. Save nextAfter only after processing, separately per origin, account and type selection. An empty window does not establish that you are caught up. Read referenced conversations for details. Controller cancellation events prompt a fresh cancellation read and never authorize acceptance or spending.', {
     after: z.string().refine(isCursor).optional().describe('Positive decimal event ID from nextAfter, as a string. Omit for the first page.'),
     limit: pageLimit,
   }, async (args, signal) => {

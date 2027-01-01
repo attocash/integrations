@@ -70,6 +70,8 @@ const requestSummary = z.strictObject({
   id:uuid, listingId:uuid, listingTitle:text(120), buyerId:uuid, providerId:uuid, asset,
   status:z.enum(['OPEN','ORDERED','CLOSED']), quoteVersion:version, createdAt:instant, updatedAt:instant, latestMessageCursor:version.positive(),
 });
+const cancellationHint = {cancellationResponseNeeded:z.boolean().optional()};
+const refundDescription = 'Provider controller only. Prepare or recover the original full payment as a direct refund for an unresolved paid milestone. Preparing a voluntary refund leaves delivery and approval available until verification starts. After mutual cancellation, undelivered REFUND_PENDING work requires repayment and cannot be delivered or approved. Existing submissions stay reviewable. Reconcile any earlier attempt before paying refundPaymentRequirementId separately from the original recipient with spending approval, or submit external evidence. Only verified repayment settles the refund.';
 const milestoneInput = z.strictObject({amountAtomic:atomic, deliverable:userText(2000), acceptanceCriteria:userText(2000)});
 const quotedMilestone = z.strictObject({position, amountAtomic:atomic, deliverable:text(2000), acceptanceCriteria:text(2000)});
 const quote = z.strictObject({version:version.positive(), totalAtomic:atomic, milestones:z.array(quotedMilestone).min(1).max(100)});
@@ -145,7 +147,7 @@ export function serviceRequests(api: MarketplaceApiClient, actor: string, signal
     {responseLimitBytes:requestDetailResponseBytes, ...(signal && {signal}), query:{includeResponsiveness:includeResponsiveness || undefined}})).json,
     id, undefined, includeResponsiveness);
   async function list(args: {limit: number; cursor?: string | undefined; role?: Role | undefined}) {
-    const result = parseMarketplaceDto(page(requestSummary),(await api.request(requestsPath,{query:args, ...(signal && {signal})})).json,'service request inbox');
+    const result = parseMarketplaceDto(page(requestSummary.extend(cancellationHint)),(await api.request(requestsPath,{query:{...args,includeCancellationHints:true}, ...(signal && {signal})})).json,'service request inbox');
     bound(result.items.length <= args.limit);
     for (const row of result.items) participant(row,args.role);
     return result;
@@ -234,7 +236,7 @@ export function registerServiceTools(register:Register, api:MarketplaceApiClient
         return row;
       }, {responseLimitBytes:requestDetailResponseBytes});
     });
-  tool('service_requests_list', 'List private service inquiries and orders for this account. Providers use role=provider to read their inbox. latestMessageCursor identifies new replies and updatedAt records the latest activity. Scoped keys require services:read.',
+  tool('service_requests_list', 'List private service inquiries and orders. If cancellationResponseNeeded, ask the controller to read marketplace_service_cancellation_get. Providers use role=provider to read their inbox. latestMessageCursor identifies new replies and updatedAt records the latest activity. Scoped keys require services:read.',
     {...pageArgs,role:z.enum(['buyer','provider']).optional()}, true, async args => {
       requireAccess(['services:read']);
       return list(args);
@@ -302,18 +304,18 @@ export function registerServiceTools(register:Register, api:MarketplaceApiClient
       return change('submit',args,'milestones/' + args.position + '/submit',{text,urls,fileIds},'provider',
         row => bound(!!row.order?.milestones[args.position-1]?.submission));
     });
-  tool('service_milestone_approve', 'Approve the exact private submission ID for this prepaid milestone, completing it and allowing the next milestone. Requires a buyer controller session.',
+  tool('service_milestone_approve', 'Approve the exact private submission ID for this prepaid milestone, completing it. A stopped order never opens the next milestone. Requires a buyer controller session.',
     {...milestoneRef,submissionId:uuid}, false, async args => {
       requireSession(profile);
       return change('approve',args,'milestones/' + args.position + '/approve',{submissionId:args.submissionId},'buyer',
         row => bound(row.order?.milestones[args.position-1]?.submission?.id === args.submissionId));
     });
-  tool('service_request_stop', 'Close an open service inquiry as a participant, or stop future work on an accepted order as its buyer. Open inquiries allow services:write. Accepted orders require a buyer controller session.',
+  tool('service_request_stop', 'Close an open service inquiry as a participant, or stop future work on an accepted order as its buyer. Open inquiries allow services:write. Accepted orders require a buyer controller session. A unilateral stop supersedes a pending cancellation and preserves funded work.',
     command, false, async args => {
       requireAccess(['services:write']);
       return change('stop',args,'stop',{});
     });
-  tool('service_milestone_refund', 'Prepare or recover a voluntary full direct refund payment requirement to the original buyer for this unresolved paid milestone. Delivery and approval can continue after preparation. Pay its refundPaymentRequirementId from the original recipient with separate spending approval, or submit external payment evidence. An admitted refund blocks approval while payment is pending. Verified settlement refunds the milestone and stops future unfunded work. Requires a provider controller session.',
+  tool('service_milestone_refund', refundDescription,
     milestoneRef, false, async args => {
       requireSession(profile);
       return change('refund',args,'milestones/' + args.position + '/refund',{},'provider',
@@ -388,8 +390,8 @@ export function pricedServiceRequests(api:MarketplaceApiClient,actor:string,sign
       ...(signal && {signal}),query:{includeResponsiveness:includeResponsiveness || undefined}})).json,id);
   }
   async function list(args: {limit:number;cursor?:string|undefined;role?:Role|undefined;priceCurrency?:string|undefined;paymentCurrency?:string|undefined}) {
-    const rows = parseMarketplaceDto(page(pricedSummary),(await api.request('/v2/agent/service-requests',
-      {query:args,...(signal && {signal})})).json,'service request inbox');
+    const rows = parseMarketplaceDto(page(pricedSummary.extend(cancellationHint)),(await api.request('/v2/agent/service-requests',
+      {query:{...args,includeCancellationHints:true},...(signal && {signal})})).json,'service request inbox');
     bound(rows.items.length <= args.limit);
     for (const row of rows.items) participant(row,args.role);
     return rows;
@@ -445,7 +447,7 @@ export function registerPricedServices(context:ToolContext, pricing:PricingTools
       bound(row.listingId === listingId);
       return row;
     },options));
-  tool('service_requests_list','Page through inquiries, provisional selections awaiting provider review, and accepted orders.',
+  tool('service_requests_list','Page through inquiries, provisional selections awaiting provider review, and accepted orders. If cancellationResponseNeeded, ask the controller to read marketplace_service_cancellation_get.',
     {...browse,role:z.enum(['buyer','provider']).optional()},read,'read',list);
   tool('service_request_get','Read quote, provisional selection, accepted order and exact invoices. AWAITING_FEE_QUOTE has no accepted order.',
     serviceRef,read,'read',({serviceRequestId}) => getDetail(serviceRequestId,true));
@@ -527,7 +529,7 @@ export function registerPricedServices(context:ToolContext, pricing:PricingTools
           && m.amountAtomic === review.amountsAtomic[row.order.paymentCurrency]);
         return row;
       },options));
-  tool('service_request_stop','Stop a provisional choice as either controller or stop future work as the buyer. Scoped writes can close open inquiries only.',
+  tool('service_request_stop','Stop a provisional choice as either controller or stop future work as the buyer. Scoped writes can close open inquiries only. A unilateral stop supersedes a pending cancellation and preserves funded work.',
     command,edit,'write',({serviceRequestId,requestId}) =>
       write('service_request_stop',pricedRequestPath(serviceRequestId) + '/stop',requestId,{},value => parse(value,serviceRequestId),options));
   tool('service_milestone_submit','Deliver or revise prepaid work with private text, HTTPS URLs or READY file IDs.',
@@ -548,7 +550,7 @@ export function registerPricedServices(context:ToolContext, pricing:PricingTools
         bound(row.order?.milestones[position-1]?.submission?.id === body.submissionId);
         return row;
       },options));
-  tool('service_milestone_refund','Provider controller prepares the original invoice’s full native refund. Pay the refund separately.',
+  tool('service_milestone_refund', refundDescription,
     milestoneRef,'controller','write',({serviceRequestId,position,requestId}) =>
       write('service_milestone_refund',pricedRequestPath(serviceRequestId) + '/milestones/' + position + '/refund',requestId,{},value => {
         const row = parse(value,serviceRequestId,'provider');
