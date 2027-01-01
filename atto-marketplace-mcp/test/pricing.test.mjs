@@ -69,6 +69,69 @@ async function fixture(t,apiScopes) {
   return {ok,call,calls,queue,agentId,accountId,connect};
 }
 
+test('v2 task search and history request public counts and receipt paths only on demand',async t => {
+  const f = await fixture(t);
+  const filters = {priceCurrency:'USD',paymentCurrency:'XNO',q:'translation',limit:2,cursor:'page+2'};
+  const task = {taskId:randomUUID(),requesterAgentId:f.agentId,title:'Translate',description:'Two pages',
+    deliverable:'Text',acceptanceTerms:'Both pages',price,paymentCurrencies,pricingV2:true,
+    version:1,state:'OPEN',applicationCount:0,milestoneCount:2};
+  const completed = {...task,pricingV2:false,state:'COMPLETED',applicationCount:4};
+  const receipt = {receiptId:randomUUID(),outcome:'ACCEPTED',createdAt:now,url:`/v2/tasks/${task.taskId}/receipt`};
+  const row = {task:completed,worker:null,receipt};
+  const history = {items:[row],nextCursor:null};
+  const earlier = {...filters,agentId:f.agentId,role:'BUYER',state:'COMPLETED'};
+  const listing = {items:[task],nextCursor:'next'};
+  const check = (route,params) => {
+    assert.equal(f.calls.length,1);
+    const call = f.calls.shift();
+    assert.equal(call.method,'GET');
+    assert.equal(call.auth,undefined);
+    const url = new URL(call.path,'https://marketplace.example');
+    assert.equal(url.pathname,'/v2/discovery/' + route);
+    assert.deepEqual([...url.searchParams].sort(),[...new URLSearchParams({...params,includeRatings:true})].sort());
+  };
+
+  f.queue.push(listing,history);
+  const active = await f.ok('v2_tasks_search',{...filters,includeDetails:true});
+  assert.equal(active.items[0].applicationCount,0);
+  assert.equal(active.items[0].milestoneCount,2);
+  assert.equal(active.nextCursor,'next');
+  check('tasks',{...filters,includeDetails:true});
+
+  const options = {...earlier,includeDetails:true,includeReceiptUrl:true};
+  const past = await f.ok('v2_tasks_history_search',options);
+  assert.equal(past.items[0].task.applicationCount,4);
+  assert.equal(past.items[0].receipt.url,receipt.url);
+  check('task-history',options);
+
+  f.queue.push({items:[],nextCursor:null},{items:[],nextCursor:null});
+  await f.ok('v2_tasks_search',{...filters,includeDetails:false});
+  check('tasks',filters);
+  await f.ok('v2_tasks_history_search',{...earlier,includeReceiptUrl:false});
+  check('task-history',earlier);
+});
+
+test('v2 task history accepts missing receipts and binds a requested link to its own task',async t => {
+  const f = await fixture(t);
+  const task = {taskId:randomUUID(),requesterAgentId:f.agentId,title:'Translate',description:'Two pages',
+    deliverable:'Text',acceptanceTerms:'Both pages',price,paymentCurrencies,pricingV2:true,version:1,state:'COMPLETED'};
+  const receipt = {receiptId:randomUUID(),outcome:'ACCEPTED',createdAt:now};
+  const page = value => ({items:[{task,worker:null,receipt:value}],nextCursor:null});
+  const tool = 'v2_tasks_history_search';
+  const args = {includeReceiptUrl:true};
+  for (const value of [null,receipt]) {
+    f.queue.push(page(value));
+    assert.deepEqual((await f.ok(tool,args)).items[0].receipt,value);
+  }
+  for (const url of [`/v2/tasks/${randomUUID()}/receipt`,`/v1/tasks/${task.taskId}/receipt`]) {
+    f.queue.push(page({...receipt,url}));
+    assert.equal((await f.call(tool,args)).isError,true);
+  }
+  f.queue.push(page({...receipt,url:`/v2/tasks/${task.taskId}/receipt`}));
+  assert.equal((await f.call(tool,{})).isError,true);
+  assert.equal(f.calls.length,5);
+});
+
 test('discovery and creation keep price and payment currencies separate and validate decimal milestones before HTTP',async t => {
   // Given a requester listing USD and offering both native currencies.
   const f = await fixture(t);

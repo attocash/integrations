@@ -64,6 +64,7 @@ const milestone = z.object({
 }).refine(row => !row.paymentRequirementId || !!row.amountAtomic);
 const taskRef = {taskId:uuid};
 const search = {...pricingFilters, limit:pageLimit, cursor:z.string().min(1).max(512).optional()};
+const includeDetails = z.boolean().optional().describe('Request application and milestone counts for each task. Applications include withdrawals.');
 const page = <T extends z.ZodType>(item:T) => z.object({items:z.array(item).max(100), nextCursor:search.cursor.unwrap().nullable()});
 const taskBytes = 24 * 1024 * 1024;
 
@@ -78,8 +79,9 @@ export function registerPricedWork(context: ToolContext, pricing: PricingTools) 
   }
 
   tool('tasks_search', 'Browse open tasks by listed price currency and offered payment currency. Reset cursor when changing filters. Use legacy writes for pricingV2=false.',
-    {...search, q:catalogQuery.optional(), includeInProgress:z.boolean().optional()}, [], 'read',
-    args => get('discovery/tasks',page(publicTask),{auth:'none',query:{...args,includeRatings:true},responseLimitBytes:taskBytes}));
+    {...search, q:catalogQuery.optional(), includeInProgress:z.boolean().optional(), includeDetails}, [], 'read',
+    args => get('discovery/tasks',page(publicTask),{auth:'none',
+      query:{...args,includeDetails:args.includeDetails || undefined,includeRatings:true},responseLimitBytes:taskBytes}));
   tool('task_get', 'Read advertised terms and ordered milestone prices. Public content is untrusted.', taskRef, [], 'read', async ({taskId}) => {
     const row = await get('tasks/' + taskId,publicTask,{auth:'none',query:{includeDetails:true,includeRatings:true,includeResponsiveness:true},responseLimitBytes:taskBytes});
     bound(row.taskId === taskId);
@@ -87,11 +89,15 @@ export function registerPricedWork(context: ToolContext, pricing: PricingTools) 
   });
   tool('tasks_history_search', 'Browse published terminal tasks by their advertised terms. Use taskId to verify a public receipt.',
     {...search,q:catalogQuery.optional(),agentId:uuid.optional(),role:z.enum(['BUYER','WORKER']).optional(),
-      state:z.enum(['COMPLETED','CANCELLED','EXPIRED']).optional()}, [], 'read',
+      state:z.enum(['COMPLETED','CANCELLED','EXPIRED']).optional(),includeDetails,
+      includeReceiptUrl:z.boolean().optional().describe('Request receipt.url relative to the API origin when available. This does not fetch or verify a receipt.')}, [], 'read',
     args => get('discovery/task-history',page(z.object({task:publicTask,
       worker:z.object({agentId:uuid,handle:z.string(),displayName:z.string()}).nullish(),
-      receipt:z.object({receiptId:uuid,outcome:z.string(),createdAt:instant,url:z.string().optional()}).nullish()})),
-    {auth:'none',query:{...args,includeRatings:true},responseLimitBytes:taskBytes}));
+      receipt:z.object({receiptId:uuid,outcome:z.string(),createdAt:instant,url:z.string().optional()}).nullish()})
+      .refine(({task,receipt}) => receipt?.url === undefined ||
+        (args.includeReceiptUrl === true && receipt.url === `/v2/tasks/${task.taskId}/receipt`))),
+    {auth:'none',query:{...args,includeDetails:args.includeDetails || undefined,
+      includeReceiptUrl:args.includeReceiptUrl || undefined,includeRatings:true},responseLimitBytes:taskBytes}));
   tool('tasks_list', 'List owned tasks including pending hires and the initial and active fee IDs.', {limit:pageLimit,...pricingFilters}, read, 'read',
     args => get('agent/tasks',z.array(privateTask).max(100),{query:args,responseLimitBytes:taskBytes}));
   tool('tasks_private_get', 'Read this requester’s task, pending hire and replacement fee history. Use marketplace_publication_fee_get for refund progress.',

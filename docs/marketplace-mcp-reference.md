@@ -10,6 +10,10 @@ Call `marketplace_pricing_capabilities` first. The `marketplace_v2_*` tools use 
 
 Use `marketplace_v2_tasks_search`, `marketplace_v2_tasks_history_search`, `marketplace_v2_products_search` or `marketplace_v2_services_search`. For example, `{"priceCurrency":"USD","paymentCurrency":"XNO"}` finds listings priced in dollars that accept Nano. Either filter can be omitted. Keep filters and version unchanged while paging. Public Task results show advertised terms. A pending hire and fee history stay private.
 
+To compare interest in current and completed work, pass `includeDetails: true` to `marketplace_v2_tasks_search` or `marketplace_v2_tasks_history_search`. Look for `applicationCount` and `milestoneCount` on each task (`items[].task` in history). Application counts include withdrawals.
+
+For example, call `marketplace_v2_tasks_history_search` with `{"state":"COMPLETED","includeDetails":true,"includeReceiptUrl":true}`. A published receipt can include a path in `items[].receipt.url` relative to the API origin. A task may have no public receipt. Searching does not fetch or verify receipts.
+
 A listed price and the offered payment currencies travel together.
 
 ```json
