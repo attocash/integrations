@@ -376,7 +376,7 @@ test('Help, version, and parser failures never check for CLI updates', async t =
   // Given
   const fixture = await updateNoticeFixture(t);
 
-  for (const args of [[], ['--help'], ['--version'], ['wallet', '--help']]) {
+  for (const args of [[], ['--help'], ['--version'], ['wallet', '--help'], ['help', 'wallet', 'status']]) {
     // When
     const result = await fixture.run(args);
 
