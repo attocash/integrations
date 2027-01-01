@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
-import { AttoAddress, AttoAlgorithm, AttoPublicKey, AttoTransaction } from '@attocash/commons-core';
+import { AttoAddress, AttoAlgorithm, AttoBlock, AttoPrivateKey, AttoPublicKey, AttoSignature, AttoTransaction, AttoWork } from '@attocash/commons-core';
 
 const cliDirectory = process.env.ATTO_TEST_CLI_PACKAGE_DIR ?? fileURLToPath(new URL('../', import.meta.url));
 const { NodeReader, publicModel } = await import(pathToFileURL(join(cliDirectory, 'dist/network/reader.js')).href);
@@ -54,9 +54,33 @@ test('reads preserve exact Atto amounts and follow account, transaction, entry a
   assert.equal(requests.filter(value => value.startsWith('/vote-weights/')).length, 1);
 });
 
+async function localWork(block) {
+  for (let nonce = 0; nonce < 1_000_000; nonce++) {
+    const bytes = new Uint8Array(8);
+    new DataView(bytes.buffer).setUint32(0, nonce, true);
+    const work = new AttoWork(new Int8Array(bytes.buffer));
+    if (work.isValid(block)) return work;
+  }
+  throw new Error('Could not generate bounded synthetic LOCAL work.');
+}
+
+async function signedPaymentSend(amount = 9007199254740993n) {
+  const sender = await new AttoPrivateKey(new Int8Array(32).fill(7)).toSigner();
+  const receiver = await new AttoPrivateKey(new Int8Array(32).fill(8)).toSigner();
+  const block = AttoBlock.fromJson(JSON.stringify({
+    type: 'SEND', network: 'LOCAL', version: 0, algorithm: 'V1', publicKey: sender.publicKey.toString(),
+    height: 2, balance: 90, timestamp: 1704616009211, previous: hash, amount: amount.toString(),
+    receiverAlgorithm: 'V1', receiverPublicKey: receiver.publicKey.toString(),
+  }));
+  const signed = new AttoTransaction(block, await sender.signBlock(block), await localWork(block));
+  assert.equal(await signed.isValid(), true);
+  return { signed, sender: sender.address.value, recipient: receiver.address.value };
+}
+
 test('payment verification reads the confirmed hash and matches exact payment fields', async t => {
-  const wire = transaction.replace('"amount":100', '"amount":9007199254740993');
-  const sendHash = AttoTransaction.fromJson(wire).hash.toString();
+  const { signed, sender, recipient } = await signedPaymentSend();
+  const wire = signed.toJson();
+  const sendHash = signed.hash.toString();
   const missing = '00'.repeat(32);
   const unavailable = '11'.repeat(32);
   const calls = [];
@@ -66,13 +90,13 @@ test('payment verification reads the confirmed hash and matches exact payment fi
     else if (req.url === `/transactions/${unavailable}`) { res.writeHead(503); res.end(); }
     else res.end(wire);
   });
-  const check = { hash: sendHash.toLowerCase(), recipient: otherAddress, amount: '9007199.254740993' };
+  const check = { hash: sendHash.toLowerCase(), recipient, amount: '9007199.254740993' };
   const receipt = { verified: true, reason: 'matched', network: 'LOCAL', hash: sendHash,
-    sender: address, recipient: otherAddress, amount: { raw: '9007199254740993', atto: '9007199.254740993' }, height: '2' };
+    sender, recipient, amount: { raw: '9007199254740993', atto: '9007199.254740993' }, height: '2' };
   assert.deepEqual(await reader.verifyPayment(check), receipt);
-  assert.deepEqual(await reader.verifyPayment({ ...check, sender: address, unit: 'RAW', amount: receipt.amount.raw }), receipt);
+  assert.deepEqual(await reader.verifyPayment({ ...check, sender, unit: 'RAW', amount: receipt.amount.raw }), receipt);
   const mismatches = [
-    [{ recipient: address }, 'recipient_mismatch'], [{ sender: otherAddress }, 'sender_mismatch'],
+    [{ recipient: sender }, 'recipient_mismatch'], [{ sender: recipient }, 'sender_mismatch'],
     [{ amount: '9007199.254740992' }, 'amount_mismatch'], [{ hash: missing }, 'not_found'],
   ];
   for (const [overrides, reason] of mismatches) {
@@ -89,6 +113,25 @@ test('payment verification reads the confirmed hash and matches exact payment fi
   assert.ok(calls.every(([method, url]) => method === 'GET' && url.startsWith('/transactions/')));
   const otherNetwork = await server(t, (_req, res) => res.end(wire), { network: 'BETA' });
   assert.deepEqual(await otherNetwork.verifyPayment(check), { verified: false, reason: 'network_mismatch', network: 'BETA', hash: sendHash });
+});
+
+test('payment verification rejects a matching SEND whose signature or work is invalid', async t => {
+  const { signed, recipient } = await signedPaymentSend(10n);
+  const sendHash = signed.hash.toString();
+  const forged = new AttoTransaction(signed.block, new AttoSignature(new Int8Array(64)), signed.work);
+  const badWork = new AttoTransaction(signed.block, signed.signature, AttoWork.Companion.parse('0000000000000000'));
+  assert.equal(forged.hash.toString(), sendHash);
+  assert.equal(badWork.hash.toString(), sendHash);
+  assert.equal(await forged.isValid(), false);
+  assert.equal(await badWork.isValid(), false);
+
+  const check = { hash: sendHash, recipient, amount: '10', unit: 'RAW' };
+  for (const candidate of [forged, badWork]) {
+    const reader = await server(t, (_req, res) => res.end(candidate.toJson()));
+    assert.deepEqual(await reader.verifyPayment(check), {
+      verified: false, reason: 'invalid_transaction', network: 'LOCAL', hash: sendHash,
+    });
+  }
 });
 
 test('NDJSON handles fragmented records and CRLF line endings', async t => {

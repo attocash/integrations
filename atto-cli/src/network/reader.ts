@@ -195,6 +195,9 @@ export class NodeReader {
     if (transaction.hash.toString() !== hash) {
       throw new AttoError('INVALID_NODE_RESPONSE', 'The returned transaction does not match the requested hash.');
     }
+    // The hash covers the block only. A node can echo that hash with a forged
+    // signature or invalid work, which must not settle an invoice.
+    if (!await transaction.isValid()) return mismatch('invalid_transaction');
     const block = transaction.block;
     if (block.network.name !== network) return mismatch('network_mismatch');
     if (!(block instanceof AttoSendBlock)) return mismatch('not_send');

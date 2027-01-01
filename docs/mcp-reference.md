@@ -320,9 +320,11 @@ a `subjectRole`: `receiver` for `SEND`, `sender` for `OPEN`/`RECEIVE`, or
 Use `payment_verify` with `hash`, `recipient`, an exact positive `amount`
 string, optional `unit` (`ATTO` or `RAW`), and optional `sender`. The operation
 checks one confirmed SEND on the profile's network through its configured node.
-On a match it returns `verified: true`, the network, hash, sender, recipient,
-height and exact amount. A missing or mismatched payment returns
-`verified: false` with a reason. An HTTP 404 sets `result.reason` to `not_found`.
+The returned transaction must have a valid signature and work. On a match it
+returns `verified: true`, the network, hash, sender, recipient, height and exact
+amount. A missing or mismatched payment returns `verified: false` with a reason.
+An invalid signature or work sets `result.reason` to `invalid_transaction`. An
+HTTP 404 sets `result.reason` to `not_found`.
 A timeout sets `isError: true` and `structuredContent.error.code` to `NODE_TIMEOUT`.
 In either case, keep the invoice pending and retry the same hash with bounded
 backoff. The payer only needs to send once.

@@ -83,13 +83,15 @@ Use `atto --json verify-payment <send-hash> --to <recipient> --amount <amount>`
 to check a payment against your invoice on the profile's network. Supply
 `--from <sender>` to require the payer's address or `--unit RAW` for raw units.
 The command reads the confirmed transaction from your configured node. It checks
-the block hash, network, SEND type, addresses and exact amount in a single lookup.
-A match returns exit status 0 with the send hash, height and payment details.
-A missing transaction or mismatched expectation returns exit status 1 with
-`result.verified: false` and a reason. A node or input error returns `error`.
-An HTTP 404 sets `result.reason` to `not_found`. A node timeout sets `error.code`
-to `NODE_TIMEOUT` and also exits 1. In either case, keep the invoice pending and
-retry the same hash with bounded backoff. The payer only needs to send once.
+the block hash, signature, work, network, SEND type, addresses and exact amount
+in a single lookup. A match returns exit status 0 with the send hash, height and
+payment details. A missing transaction or mismatched expectation returns exit
+status 1 with `result.verified: false` and a reason. An invalid signature or
+work sets `result.reason` to `invalid_transaction`. A node or input error returns
+`error`. An HTTP 404 sets `result.reason` to `not_found`. A node timeout sets
+`error.code` to `NODE_TIMEOUT` and also exits 1. In either case, keep the invoice
+pending and retry the same hash with bounded backoff. The payer only needs to
+send once.
 
 For a checkout, give each invoice its own receiving address. If you reuse an
 address, establish a separate way to bind the payment to that invoice. The

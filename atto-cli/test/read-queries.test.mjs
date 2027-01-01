@@ -212,6 +212,9 @@ test('receipt_get ties a public credit to one exact SEND without a wallet or jou
   assert.equal((await check()).state, 'UNKNOWN');
   source = new AttoTransaction(send.block, new AttoSignature(new Int8Array(64)), send.work);
   assert.deepEqual(await check(), { state: 'UNKNOWN', sendHash });
+  assert.deepEqual(await f.app.call('payment_verify', { hash: sendHash, recipient: address, amount: '10', unit: 'RAW' }), {
+    verified: false, reason: 'invalid_transaction', network: 'LOCAL', hash: sendHash,
+  });
   source = send;
   assert.deepEqual(await check({ sendHash: open.hash.toString() }), { state: 'UNKNOWN', sendHash: open.hash.toString() });
   history = [];
