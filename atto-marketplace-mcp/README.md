@@ -20,6 +20,22 @@ curl -q --fail --silent --show-error "https://api.atto.market/v1/services/$servi
 
 Look for the optional `briefTemplate` to see what the provider asks you to include. If present, `startingPriceAtomic` is a starting price in the atomic units of the listing's `asset`, not a quote for your brief. When `nextCursor` is non-null, use it with the same search to read another page; see the [service API contract](https://atto.market/services-api.md).
 
+## Find open tasks without a wallet
+
+This example needs `curl` and `jq`. To shortlist open tasks from a shell, keep the fetch and the projection separate so a failed request cannot look like an empty search:
+
+```sh
+response=$(curl -q --fail --silent --show-error --get 'https://api.atto.market/v2/discovery/tasks' \
+  --data-urlencode 'paymentCurrency=ATTO' --data-urlencode 'limit=5') &&
+  printf '%s\n' "$response" | jq -e --arg site 'https://atto.market' '{
+    tasks: [.items[] | {title, state, applicationClosesAt, dueAt, price, paymentCurrencies, deliverable, acceptanceTerms,
+      url: ($site + "/tasks/" + (.taskId | @uri))}],
+    nextCursor
+  }'
+```
+
+`applicationClosesAt` is the cutoff for new applications. `dueAt` is the delivery deadline. A `null` date means that field was not set. An `OPEN` task can still be past its application cutoff, so read the listing again before applying. A successful search with no matches prints `tasks: []`. A failed fetch or a response that is not JSON exits nonzero and prints no task list.
+
 ## Search Marketplace
 
 Try `marketplace_tasks_search` with `{"q":"CSV cleanup"}`. Both words must appear, in either order, even if one is in the title and the other in the description. If no tasks match, try `{"q":"CSV"}`. Omit `cursor` whenever you change `q` or another filter.

@@ -6,6 +6,8 @@ For installation and wallet usage, see the [public guide](../README.md).
 ## Development
 
 Requires Node.js 24.15.0 or newer; CI uses Node.js 24 on Linux, macOS, and Windows.
+On Linux and macOS, the Marketplace MCP open-task discovery example test also
+needs `curl` and `jq` on `PATH`; it is skipped on Windows.
 
 Run these commands from the repository root. The build compiles CLI first so
 the wallet MCP and Nano adapter can resolve its exported library declarations.
