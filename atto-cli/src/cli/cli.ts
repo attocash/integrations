@@ -67,6 +67,7 @@ export async function runCli(argv = process.argv): Promise<void> {
     .configureOutput({ writeErr: () => {} })
     .hook('preAction', (_command, command) => {
       activeCommand = command;
+      if (command.name() === 'help') return;
       if (!['doctor', 'send'].includes(command.name()) && !(command.name() === 'call' && ['doctor', 'send'].includes(command.args[0] ?? '')) && !program.opts().json && program.opts().updateNotifier !== false) notifyUpdate(currentVersion);
     });
 

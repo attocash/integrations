@@ -168,6 +168,40 @@ test('JSON parser errors remain one structured response without help or stderr',
   }
 });
 
+test('Help resolves the entire command path without running the command', async t => {
+  const f = await fixture(t);
+  for (const path of [['wallet', 'status'], ['labels', 'set'], ['wallet', 'receive', 'status']]) {
+    const expected = await f.run([...path, '--help']);
+    assert.equal(expected.code, 0);
+    for (const args of [['help', ...path], [path[0], 'help', ...path.slice(1)]]) {
+      const actual = await f.run(args);
+      assert.equal(actual.code, 0);
+      assert.equal(actual.stderr, '');
+      assert.equal(actual.stdout, expected.stdout, args.join(' '));
+    }
+  }
+  await f.assertNoProfile();
+});
+
+test('Help rejects unknown paths at the nearest known command', async t => {
+  const f = await fixture(t);
+  for (const path of [[], ['wallet'], ['wallet', 'status']]) {
+    const args = ['help', ...path, privateToken];
+    const result = await f.run(args);
+    assert.equal(result.code, 1);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /unknown command/i);
+    assert.ok(result.stderr.includes('Usage: ' + ['atto', ...path].join(' ') + ' '));
+    assert.ok(!result.stderr.includes(privateToken));
+    const json = await f.run(['--json', ...args]);
+    assert.equal(json.code, 1);
+    assert.equal(json.stderr, '');
+    assert.equal(JSON.parse(json.stdout).error.code, 'INVALID_INPUT');
+    assert.ok(!json.stdout.includes(privateToken));
+  }
+  await f.assertNoProfile();
+});
+
 test('Explicit help remains successful stdout output at every command level', async t => {
   // Given help requests at the root, group, and leaf command levels.
   const f = await fixture(t);
