@@ -34,11 +34,13 @@ export async function readBoundedText(response: Response, options: BoundedTextOp
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
-        size += value.byteLength;
+        // LF cannot occur inside a multi-byte UTF-8 character.
+        const newline = value.indexOf(0x0a);
+        const line = newline < 0 ? value : value.subarray(0, newline);
+        size += line.byteLength;
         if (size > options.maxBytes) options.onTooLarge();
-        body += decode(value, { stream: true });
-        const newline = body.indexOf('\n');
-        if (newline >= 0) return body.slice(0, newline);
+        if (newline >= 0) return body + decode(line);
+        body += decode(line, { stream: true });
       }
       return body + decode();
     }
