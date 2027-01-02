@@ -62,13 +62,29 @@ function watchSummary(data: unknown): unknown {
   return 'lastTransactionHash' in data ? accountSummary(data) : transactionSummary(data);
 }
 
-function inline(value: unknown, literalKeys: boolean): string | undefined {
+interface LabelContext {
+  dictionary: Record<string, unknown>;
+  binding?: Record<string, unknown>;
+}
+
+function addressText(address: string, context?: LabelContext): string {
+  const labels = context?.dictionary[address];
+  if (!record(labels)) return text(address);
+  const boundName = context?.binding?.address === address ? context.binding.label : undefined;
+  const personal = boundName ?? (record(labels.personal) ? labels.personal.label : undefined);
+  const global = Array.isArray(labels.global) ? labels.global.filter(record).map(value => `${text(value.label)} [global${value.stale ? ', stale' : ''}]`) : [];
+  const names = [...(personal ? [`${text(personal)} [personal]`] : []), ...global];
+  return names.length ? `${text(address)} (${names.join('; ')})` : text(address);
+}
+
+function inline(value: unknown, literalKeys: boolean, context?: LabelContext): string | undefined {
   if (value === null || value === undefined) return 'None';
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  if (!literalKeys && typeof value === 'string' && value.startsWith('atto://')) return addressText(value, context);
   if (typeof value !== 'object') return text(value);
   if (Array.isArray(value)) {
     if (!value.length) return 'None';
-    if (value.every(item => item === null || typeof item !== 'object')) return value.map(item => inline(item, literalKeys)).join(', ');
+    if (value.every(item => item === null || typeof item !== 'object')) return value.map(item => inline(item, literalKeys, context)).join(', ');
   } else {
     if (!Object.keys(value).length) return 'None';
     if (!literalKeys && record(value) && Object.keys(value).length === 2
@@ -79,13 +95,15 @@ function inline(value: unknown, literalKeys: boolean): string | undefined {
   return undefined;
 }
 
-function fields(value: unknown, indent = '', literalKeys = false): string[] {
-  const short = inline(value, literalKeys);
+function renderFields(value: unknown, context?: LabelContext, indent = '', literalKeys = false): string[] {
+  const short = inline(value, literalKeys, context);
   if (short !== undefined) return [`${indent}${short}`];
   if (Array.isArray(value)) {
-    return value.flatMap((item, index) => [`${indent}${index + 1}.`, ...fields(item, `${indent}  `, literalKeys)]);
+    return value.flatMap((item, index) => [`${indent}${index + 1}.`, ...renderFields(item, context, `${indent}  `, literalKeys)]);
   }
   const object = value as Record<string, unknown>;
+  // Journal records can bind different names to the same address on one page.
+  if (context && !literalKeys && record(object.destinationBinding)) context = { ...context, binding: object.destinationBinding };
   return Object.entries(object).flatMap(([key, value]) => {
     // Serialized journal blocks are recovery/debugging data available in --json.
     if (!literalKeys && ['blockJson', 'signature', 'work', 'addressLabels', 'globalDirectory'].includes(key)) return [];
@@ -95,9 +113,9 @@ function fields(value: unknown, indent = '', literalKeys = false): string[] {
     const raw = ['amount', 'balance', 'previousBalance'].includes(key) && typeof value !== 'object' && !Object.hasOwn(object, 'unit');
     const name = literalKeys ? text(key) : label(key);
     const displayValue = raw && !literal && typeof value === 'string' && /^\d+$/.test(value) ? amountOutput(value) : value;
-    const short = value === null && key === 'perRequest' && !literal ? 'Unlimited' : inline(displayValue, literal);
+    const short = value === null && key === 'perRequest' && !literal ? 'Unlimited' : inline(displayValue, literal, context);
     return short === undefined
-      ? [`${indent}${name}:`, ...fields(value, `${indent}  `, literal)]
+      ? [`${indent}${name}:`, ...renderFields(value, context, `${indent}  `, literal)]
       : [`${indent}${name}: ${short}`];
   });
 }
@@ -107,11 +125,11 @@ function addressSummary(value: unknown): unknown {
   return { index: value.index, address: value.address, active: value.active };
 }
 
-function receiveProgress(progress: ReceiveProgress): string {
+function receiveProgress(progress: ReceiveProgress, context?: LabelContext): string {
   if (progress.event === 'reconnecting') {
     return `Receiving connection interrupted: ${text(progress.error.code)}: ${text(progress.error.message)} Retrying in ${progress.retryInMs / 1000}s.\n`;
   }
-  const payment = `${text(progress.amount.atto)} ATTO for account ${text(progress.index)} ${text(progress.address)} (send ${text(progress.sendHash)})`;
+  const payment = `${text(progress.amount.atto)} ATTO for account ${text(progress.index)} ${addressText(progress.address, context)} (send ${text(progress.sendHash)})`;
   switch (progress.event) {
     case 'pending': return `Pending: ${payment}\n`;
     case 'receiving': return `Receiving: ${payment}\n`;
@@ -122,8 +140,9 @@ function receiveProgress(progress: ReceiveProgress): string {
 }
 
 /** Human presentation belongs to the CLI; engine and MCP results stay intact. */
-function formatUnlabeledHumanResult(result: unknown, operation?: string): string {
-  if (operation === 'receive_progress') return receiveProgress(result as ReceiveProgress);
+function formatResult(result: unknown, operation: string | undefined, context?: LabelContext): string {
+  const fields = (value: unknown, indent = '', literalKeys = false) => renderFields(value, context, indent, literalKeys);
+  if (operation === 'receive_progress') return receiveProgress(result as ReceiveProgress, context);
   if (record(result)) {
     if (operation === 'doctor' && Array.isArray(result.checks)) {
       const checks = result.checks.filter(record).map(check => {
@@ -226,7 +245,7 @@ function formatUnlabeledHumanResult(result: unknown, operation?: string): string
     }
     if (operation === 'receive_all' && Array.isArray(result.results)) {
       return `Received ${result.results.length} payment${result.results.length === 1 ? '' : 's'}.\n`
-        + result.results.map(value => formatHumanResult(value, 'receive')).join('')
+        + result.results.map(value => formatResult(value, 'receive', context)).join('')
         + (result.timedOut || result.limitReached ? `${result.limitReached ? 'Batch limit reached' : 'Scan window ended'}; more payments may remain. Run receive-all again or wallet receive for continuous receiving.\n` : '');
     }
   }
@@ -242,16 +261,6 @@ function formatUnlabeledHumanResult(result: unknown, operation?: string): string
 
 /** Render names next to full addresses only at the human-output boundary. */
 export function formatHumanResult(result: unknown, operation?: string): string {
-  const output = formatUnlabeledHumanResult(result, operation);
-  if (!record(result) || !record(result.addressLabels)) return output;
-  const dictionary = result.addressLabels;
-  return output.replace(/atto:\/\/[a-z2-7]+/g, address => {
-    const labels = dictionary[address];
-    if (!record(labels)) return address;
-    const binding = record(result.destinationBinding) && result.destinationBinding.address === address ? result.destinationBinding : undefined;
-    const personal = binding?.label ?? (record(labels.personal) ? labels.personal.label : undefined);
-    const global = Array.isArray(labels.global) ? labels.global.filter(record).map(value => `${text(value.label)} [global${value.stale ? ', stale' : ''}]`) : [];
-    const names = [...(personal ? [`${text(personal)} [personal]`] : []), ...global];
-    return names.length ? `${address} (${names.join('; ')})` : address;
-  });
+  const context = record(result) && record(result.addressLabels) ? { dictionary: result.addressLabels } : undefined;
+  return formatResult(result, operation, context);
 }
